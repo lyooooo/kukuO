@@ -299,4 +299,26 @@ timeline
  assert [(i[0],i[1]) for i in items]==[(0,'3.'),(1,'☑'),(1,'☐'),(0,'4.')],items
  assert '<strong>' in items[0][2] and p.locator('main').inner_html()==before
  print('PASS: ordered list start, nested tasks and bold export without changing reader')
+ empty="##### To-Do:\n1. \n\n\n##### Not-to-Do 开关：\n1. "
+ for width,font in [(320,13),(390,17),(430,24)]:
+  p.set_viewport_size(dict(width=width,height=480))
+  for shell in [True,False]:
+   for dark in [False,True]:
+    theme=dict(paper='#211b30' if dark else '#fff',ink='#f8f5ff' if dark else '#302644',panel='#eee',accent='#7c3aed',font=font,shell=shell,dark=dark)
+    p.evaluate("args=>displayNote(...args)",[enc(empty+"\n\n---\n\n## END"),theme])
+    p.evaluate('document.fonts.ready')
+    data=p.evaluate("""()=>Array.from(document.querySelectorAll('main>ol>li'),li=>{
+     const r=li.getBoundingClientRect(),ol=li.parentElement,box=ol.getBoundingClientRect(),style=getComputedStyle(li,'::before');
+     return [r.height,box.height,ol.nextElementSibling.getBoundingClientRect().top-r.top,(parseFloat(style.top)||0)+(parseFloat(style.height)||0)];
+    })""")
+    assert len(data)==2 and all(h>=badge and h>0 and oh>=h and gap>=h for h,oh,gap,badge in data),data
+    blocks=p.evaluate("exportBlocks()")[1]
+    assert [r[2] for r in blocks[:4]]==['To-Do:','1.','Not-to-Do 开关：','1.'],blocks
+    assert all(blocks[i][4]==[[0,'1.','']] for i in [1,3])
+    assert all(blocks[i][1]<=blocks[i+1][0] for i in range(4))
+ p.evaluate("args=>displayNote(...args)",[enc(empty.strip()),theme])
+ assert p.evaluate("exportBlocks()")[1][-1][4]==[[0,'1.','']]
+ p.evaluate("args=>displayNote(...args)",[enc("1.\n2. 正文\n3."),theme])
+ assert p.evaluate("exportBlocks()")[1][0][4]==[[0,'1.',''],[0,'2.','正文'],[0,'3.','']]
+ print('PASS: empty marker geometry and export at three sizes, both themes, light and dark')
  b.close()

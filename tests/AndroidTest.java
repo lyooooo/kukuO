@@ -297,6 +297,27 @@ public class AndroidTest {
   byte[] bytes=out.toByteArray();
   return BitmapFactory.decodeByteArray(bytes,0,bytes.length);
  }
+ @Test public void blankOrderedItems241()throws Exception{
+  Main a=Robolectric.buildActivity(Main.class).setup().get();a.key="todo";
+  ImageExport e=new ImageExport(a);
+  for(String title:new String[]{"To-Do:","Not-to-Do 开关："}) {
+   e.lines.add(title);e.lines.add(null);
+   e.listBlock(e.lines.size()-1,new org.json.JSONArray("[[0,'1.','']]"));
+  }
+  e.last=3;
+  for(boolean dark:new boolean[]{false,true}){
+   e.night=dark;ExportPlan plan=new ExportPlan(e);
+   assertEquals(4,plan.card.starts.size());
+   Bitmap b=streamed(plan);
+   for(int i:new int[]{1,3}){
+    int start=plan.card.starts.get(i),end=i==1?plan.card.starts.get(2):plan.card.divider;
+    assertTrue(end-start>45);int ink=0;
+    for(int y=start;y<end-10;y++)for(int x=80;x<145;x++)if(b.getPixel(x,y)!=plan.card.paper)ink++;
+    assertTrue(ink>20);
+   }
+   save(b,dark?"/tmp/todo241dark.png":"/tmp/todo241.png");b.recycle();
+  }
+ }
  @Test public void exportStrip24()throws Exception{
   Main a=Robolectric.buildActivity(Main.class).setup().get();a.key="dark";
   ImageExport e=new ImageExport(a);e.title="散步的尺度";e.date="2026.10.23";
@@ -1016,7 +1037,9 @@ public class AndroidTest {
    assertEquals(1,a.history.size());
    assertNull(Shadows.shadowOf(a).getNextStartedActivity());
    android.widget.LinearLayout bar=(android.widget.LinearLayout)a.root.getChildAt(0);
-   bar.getChildAt(4).performClick();
+   java.util.ArrayList<android.view.View> actions=new java.util.ArrayList<>();
+   bar.findViewsWithText(actions,"更多操作",android.view.View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+   assertEquals(1,actions.size());actions.get(0).performClick();
    assertNull(Shadows.shadowOf(a).getNextStartedActivity());
    android.view.View button=a.ux.dialog.findViewById(android.R.id.content);
    ((android.view.View)findText(button,"在 Obsidian 中打开").getParent().getParent()).performClick();
@@ -1228,6 +1251,176 @@ public class AndroidTest {
   public Uri insert(Uri u,ContentValues v){throw new AssertionError();}
   public int update(Uri u,ContentValues v,String f,String[] args){throw new AssertionError();}
   public int delete(Uri u,String f,String[] args){throw new AssertionError();}
+ }
+ public static class RenameFiles extends Fake{
+  String name="原笔记",body="# 原标题\n笔记正文不会随文件名更改 #标签",folder="";
+  long stamp=20;
+  boolean copy,fail;
+  public android.database.Cursor query(Uri uri,String[] fields,String filter,String[] args,String order){
+   android.database.MatrixCursor c=new android.database.MatrixCursor(fields);
+   if(fields.length==1){c.addRow(new Object[]{"demo"});return c;}
+   if(!folder.isEmpty()&&"demo".equals(android.provider.DocumentsContract.getDocumentId(uri))){
+    c.addRow(new Object[]{"dir",folder,android.provider.DocumentsContract.Document.MIME_TYPE_DIR,0,0});return c;
+   }
+   long size=body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+   c.addRow(new Object[]{folder+"/"+name,name+".md","text/plain",stamp,size});
+   if(copy)c.addRow(new Object[]{"copy","副本.md","text/plain",stamp,size});
+   if(fail)c.addRow(new Object[]{null,"错误.md","text/plain",0,0});
+   return c;
+  }
+ }
+ @Test @Config(qualifiers="zh-rCN-w390dp-h820dp-mdpi")
+ public void manualRecovery53()throws Exception{
+  Main a=Robolectric.buildActivity(Main.class).setup().get();a.key="recovery53";
+  boolean[] alive={false},available={true};
+  Robolectric.buildContentProvider(RecoveryProvider.class).create("files53");
+  Store s=a.store=new Store(a,Uri.parse("content://files53/tree/demo"),a.key){
+   String raw(String doc,int limit)throws java.io.IOException{
+    if(doc.equals("lost")&&!alive[0])throw new java.io.FileNotFoundException();
+    if(doc.equals("new")&&!available[0])throw new java.io.IOException();
+    return "a";
+   }
+  };
+  s.config();a.covers.open();
+  s.db.execSQL("INSERT INTO item(id,doc,path,folder,title,summary,miss,liked,review,hidden) VALUES"+
+   "(1,'lost','学习/读书摘录.md','学习','散步的尺度','慢下来，街道就有了细节。',0,1,580,0),"+
+   "(2,'new','随笔/散步的尺度.md','随笔','散步的尺度','慢下来，街道就有了细节。',0,0,120,0),"+
+   "(3,'other','学习/散步的尺度.md','学习','散步的尺度','关于城市街道与步行的札记。',0,0,0,0),"+
+   "(4,'hidden','私人/摘录.md','私人','散步的尺度','秘密',0,1,0,1),"+
+   "(5,'hiddenOld','私人/旧.md','私人','旧笔记','秘密',2,1,0,1),"+
+   "(6,'empty','旧/未读.md','旧','未读','未读',1,0,0,0)");
+  s.fileNote(1,s.renameGroup(0,"读书"));long group=s.renameGroup(0,"随笔");s.fileNote(2,group);
+  s.writeComment(1,0,"旧批注");s.writeComment(2,0,"新批注");
+  s.likeComment(s.comments(1,"",false,1).get(0),true);
+  Store.Row lostRow=s.query("id=1").get(0);
+  assertNotNull(s.unavailable(lostRow,true));
+  s.db.execSQL("UPDATE item SET miss=2 WHERE id=1");s.saveCover(1,"paper","摘录",1,true,1,2);s.saveCover(2,"star","自动",2,false,0,0);
+  assertEquals(1,s.missingCount());Store.LinkNote source=s.linkChoices(null,"读书",0).get(0);
+  assertEquals(0,s.linkChoices(source,"秘密",0).size());assertEquals(3,s.linkChoices(source,"步行",0).get(0).id);
+  Store.LinkNote target=s.linkChoices(source,"",0).get(0);assertEquals(2,target.id);
+  alive[0]=true;assertFalse(s.manualLink(source,target));alive[0]=false;
+  available[0]=false;try{s.manualLink(source,target);fail();}catch(java.io.IOException expected){}available[0]=true;
+  s.db.execSQL("UPDATE item SET hidden=1 WHERE id=2");assertFalse(s.manualLink(source,target));s.db.execSQL("UPDATE item SET hidden=0 WHERE id=2");
+  a.feed(2,true);settle(a);
+  assertNotNull(findText(a.root,"重新链接"));
+  ((android.view.View)findText(a.root,"重新链接").getParent()).performClick();settle(a);
+  assertEquals(Experience.RELINK,a.screen);a.onBackPressed();settle(a);assertEquals(2,a.mode);
+  a.detail(lostRow);settle(a);findText(a.root,"重新链接笔记").performClick();settle(a);
+  assertEquals(1,a.ux.recovery.old.id);a.onBackPressed();settle(a);assertEquals(2,a.screen);
+  for(int tab:new int[]{0,2,1}){a.ux.profile(tab,true);settle(a);assertNotNull(findText(a.root,"重新链接"));}
+  ((android.view.View)findText(a.root,"重新链接").getParent()).performClick();settle(a);
+  Experience.Recovery ui=a.ux.recovery;
+  capture(a.root,390,780,"/tmp/lost53.png");
+  assertEquals(1,ui.notes.size());ui.list.performItemClick(ui.list.getChildAt(0),0,0);settle(a);
+  capture(a.root,390,780,"/tmp/link53.png");
+  assertEquals(2,ui.notes.size());ui.input.setText("随笔");Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(230));settle(a);
+  assertEquals(1,ui.notes.size());ui.list.performItemClick(ui.list.getChildAt(0),0,0);
+  findText(a.ux.dialog.findViewById(android.R.id.content),"取消").performClick();assertEquals(1,s.missingCount());
+  ui.confirm(target);findText(a.ux.dialog.findViewById(android.R.id.content),"确认链接").performClick();
+  settle(a);settle(a);assertEquals(0,s.missingCount());assertFalse(s.manualLink(source,target));
+  assertEquals(2,s.commentCount(2));assertEquals(group,s.groupOf(2));
+  assertEquals(1,s.query("id=2 AND review=580 AND liked=1 AND saved>0").size());
+  assertEquals(2,android.database.DatabaseUtils.longForQuery(s.db,"SELECT count(*) FROM reaction WHERE note=2",null));
+  assertEquals(1,android.database.DatabaseUtils.longForQuery(s.db,"SELECT count(*) FROM note_cover WHERE note=2 AND manual=1",null));
+  a.onBackPressed();settle(a);assertEquals(Experience.ME,a.screen);
+  assertNull(findText(a.root,"重新链接"));s.db.close();
+ }
+ public static class RecoveryProvider extends Fake{
+  boolean restored,loading,denied;
+  public android.database.Cursor query(Uri uri,String[] fields,String filter,String[] args,String order){
+   android.database.MatrixCursor c=new android.database.MatrixCursor(fields);
+   if(fields.length==1){c.addRow(new Object[]{"我的库"});return c;}
+   String id=android.provider.DocumentsContract.getDocumentId(uri);
+   if(id.equals("demo")){
+    c.addRow(new Object[]{"学习","dir"});
+    c.addRow(new Object[]{"新笔记.md","new"});
+   }else if(id.equals("dir")){
+    if(denied){c.close();throw new SecurityException();}
+    if(loading){
+     android.os.Bundle extras=new android.os.Bundle();
+     extras.putBoolean(android.provider.DocumentsContract.EXTRA_LOADING,true);c.setExtras(extras);
+    }
+    if(restored)c.addRow(new Object[]{"旧笔记.md","other"});
+   }
+   return c;
+  }
+ }
+ @Test public void expiredDocument54()throws Exception{
+  Main a=Robolectric.buildActivity(Main.class).setup().get();
+  RecoveryProvider provider=Robolectric.buildContentProvider(RecoveryProvider.class).create("recovery54").get();
+  Store s=new Store(a,Uri.parse("content://recovery54/tree/demo"),"expired54"){
+   String raw(String doc,int limit){
+    if(doc.equals("lost"))throw new SecurityException("stale document URI");
+    return "a";
+   }
+  };
+  try{
+   s.db.execSQL("INSERT INTO item(id,doc,path,folder,title,miss,liked,review) VALUES(1,'lost','学习/旧笔记.md','学习','旧笔记',2,1,580),(2,'new','新笔记.md','我的库','新笔记',0,0,120)");
+   new FullText(s,new android.os.CancellationSignal()).setup();
+   Store.LinkNote old=s.linkChoices(null,"",0).get(0),next=s.linkChoices(old,"",0).get(0);
+   provider.restored=true;assertFalse(s.manualLink(old,next));provider.restored=false;
+   provider.loading=true;
+   try{s.manualLink(old,next);fail();}catch(Store.LinkFailure expected){assertTrue(expected.getMessage().contains("原目录"));}
+   provider.loading=false;provider.denied=true;
+   try{s.manualLink(old,next);fail();}catch(Store.LinkFailure expected){assertTrue(expected.getMessage().contains("原目录"));}
+   provider.denied=false;
+   assertEquals(1,s.missingCount());assertTrue(s.manualLink(old,next));
+   assertEquals(1,s.query("id=2 AND review=580 AND liked=1").size());
+  }finally{s.db.close();}
+ }
+ @Test public void renamedDiaryWithSharedTemplate()throws Exception{
+  Main a=Robolectric.buildActivity(Main.class).setup().get();
+  RenameFiles files=Robolectric.buildContentProvider(RenameFiles.class).create("diary").get();
+  String template=String.join("",Collections.nCopies(60,"日记模板"));
+  files.body=template+"星期一";files.copy=true;
+  Store s=new Store(a,Uri.parse("content://diary/tree/demo"),"diary"){
+   String raw(String doc,int limit){return doc.equals("copy")?template+"星期二":files.body;}
+  };
+  java.util.concurrent.Callable<Void> scan=()->{s.inventory(false,()->{});return null;};
+  a.index.submit(scan).get();
+  s.db.execSQL("UPDATE item SET liked=1 WHERE doc<>'copy'");
+  files.name="周一";a.index.submit(scan).get();
+  assertEquals(2,s.count());assertEquals("周一.md",s.query("liked=1").get(0).path);
+  files.name="周三";files.body=template+"星期三";a.index.submit(scan).get();
+  assertEquals(0,s.query("liked=1 AND path='周三.md'").size());
+  s.db.close();
+ }
+ @Test public void renamedNotesKeepPersonalData()throws Exception{
+  Main a=Robolectric.buildActivity(Main.class).setup().get();
+  RenameFiles files=Robolectric.buildContentProvider(RenameFiles.class).create("renames").get();
+  Store s=new Store(a,Uri.parse("content://renames/tree/demo"),"rename"){
+   String raw(String doc,int limit){return files.body;}
+  };
+  java.util.concurrent.Callable<Void> scan=()->{s.inventory(false,()->{});return null;};
+  a.index.submit(scan).get();
+  long id=s.query("1").get(0).id;
+  s.db.execSQL("UPDATE item SET liked=1,review=12345");
+  long group=s.renameGroup(0,"学习");s.fileNote(id,group);
+  s.writeComment(id,0,"保留批注");s.likeComment(s.comments(id,"",false,1).get(0),true);
+  s.saveCover(id,"paper","摘录",42,true,0,1);
+  files.body=files.body.replace("原标题","新标题");files.stamp++;
+  a.index.submit(scan).get();assertEquals("新标题",s.query("id="+id).get(0).title);
+  files.name="改名";files.body=files.body.replace("新标题","更长的标题");files.stamp++;
+  a.index.submit(scan).get();assertEquals(1,s.count());assertEquals("改名.md",s.query("id="+id).get(0).path);
+  files.folder="新目录";files.fail=true;
+  try{a.index.submit(scan).get();fail();}catch(java.util.concurrent.ExecutionException e){assertTrue(e.getCause() instanceof java.io.IOException);}
+  assertEquals("改名.md",s.query("id="+id).get(0).path);
+  files.fail=false;s.last=0;a.index.submit(scan).get();
+  assertEquals(1,s.count());
+  Store.Row row=s.query("liked=1 AND saved>0 AND review=12345").get(0);
+  assertEquals("新目录/改名.md",row.path);assertEquals(id,row.id);assertEquals(group,s.groupOf(id));
+  assertEquals(1,s.commentCount(id));assertTrue(s.tags(id).contains("标签"));
+  assertEquals(2,android.database.DatabaseUtils.longForQuery(s.db,"SELECT count(*) FROM reaction WHERE note="+id,null));
+  assertEquals(1,android.database.DatabaseUtils.longForQuery(s.db,"SELECT count(*) FROM note_cover WHERE note="+id,null));
+  // Simulate an already split 0.24.1 pair, then two indistinguishable arrivals.
+  s.db.execSQL("UPDATE item SET miss=2,body_key=NULL");
+  s.db.execSQL("INSERT INTO item(doc,path,summary,bytes,mtime,title,tagged) SELECT '新目录/找回','新目录/找回.md',summary,bytes,mtime,title,2 FROM item");
+  s.db.execSQL("INSERT INTO rename_pending SELECT id,0 FROM item WHERE miss=0");
+  files.name="找回";a.index.submit(scan).get();
+  assertEquals("新目录/找回.md",s.query("id="+id).get(0).path);
+  files.copy=true;files.name="另一个";a.index.submit(scan).get();
+  assertEquals(0,s.query("liked=1 AND path<>'新目录/找回.md'").size());
+  assertEquals(3,s.count());s.db.close();
  }
  @Test public void scanExcluded()throws Exception{
   Main a=Robolectric.buildActivity(Main.class).setup().get();
@@ -1464,7 +1657,13 @@ public class AndroidTest {
    capture(a.root,390,610,"/tmp/kukuO-profile.png");
    findText(a.root,"已关注").performClick();idle(a);assertFalse(s.followsTag("散步"));
    findText(a.root,"＋ 关注").performClick();idle(a);assertTrue(s.followsTag("散步"));
-   a.detail(s.query("id=2").get(0));idle(a);idle(a);a.onBackPressed();idle(a);assertEquals(12,a.screen);
+   Store.Row note=s.query("id=2").get(0);note.title="H1标题效果";
+   a.detail(note);idle(a);idle(a);
+   assertNotNull(findText(a.root,"河边的桂花"));assertNotNull(findText(a.root,"旅行"));
+   assertTrue(((android.view.View)findText(a.root,"河边的桂花").getParent()).performClick());
+   android.app.AlertDialog info=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+   assertEquals("河边的桂花\n\n旅行/河边的桂花.md",((android.widget.TextView)info.findViewById(android.R.id.message)).getText().toString());
+   info.dismiss();a.onBackPressed();idle(a);assertEquals(12,a.screen);
    a.onBackPressed();idle(a);assertEquals(11,a.screen);a.onBackPressed();idle(a);assertEquals(9,a.screen);
    a.topicFeed("散步");idle(a);idle(a);findText(a.root,"已关注").performClick();idle(a);
    assertFalse(s.followsTag("散步"));findText(a.root,"关注话题").performClick();idle(a);assertTrue(s.followsTag("散步"));

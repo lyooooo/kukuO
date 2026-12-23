@@ -736,7 +736,7 @@ final class Experience {
   if(which==0){scroll.setFillViewport(true);list.setBackgroundColor(a.BG);body.setBackgroundColor(a.BG);}
   int size=limit,scope=likeScope;long group=shelfId;boolean asc=oldest;
   a.io.execute(()->{
-   long total=s.count(),comments=s.commentCount(0);int followed=s.follows().size()+s.tagCounts(true).size();
+   long total=s.count(),comments=s.commentCount(0),lost=s.missingCount();int followed=s.follows().size()+s.tagCounts(true).size();
    List<Comment> cs=which==0?s.comments(0,"",asc,size):which==1?s.likes(scope,size+1):Collections.emptyList();
    List<Shelf> groups=which==2?s.shelves():Collections.emptyList();
    List<Row> rows=which==2?s.savedNotes(group,size+1):Collections.emptyList();
@@ -750,6 +750,7 @@ final class Experience {
     a.frameReady(page);
     stats(numbers,total,"笔记",()->a.feed(1,true));stats(numbers,followed,"关注",this::openFollowing);stats(numbers,comments,"批注",()->profile(0,true));
     a.spaceHorizontal(numbers,12);TextView set=inline(act("设置",14,-1,this::settings),"gear",17);set.setPadding(dp(9),0,dp(9),0);GradientDrawable pill=a.bg(0x10ffffff,22);pill.setStroke(dp(1),0x88ffffff);set.setBackground(pill);add(numbers,set,78,40);a.spaceHorizontal(numbers,7);
+    if(lost>0){a.space(list,8);recoveryHint(list,lost);}
     if(which!=0)filterBar(list,groups,which==1);
     if(which==2)cards(list,rows.subList(0,Math.min(size,rows.size())),true);
     else if(which==0)journal(list,cs,previews);
@@ -1117,6 +1118,159 @@ final class Experience {
   add(item,icon("arrow",a.GRAY,null,null),23,26);
   item.setOnClickListener(v->run.run());put(b,item);return item;
  }
+ static final int RELINK=14;
+ Recovery recovery;
+ void openRecovery(){
+  if(a.screen==ME)profileY=profileScroll.getScrollY();
+  recovery=new Recovery();recovery.open(null);
+ }
+ void recoveryHint(LinearLayout parent,long count){
+  if(count==0)return;
+  LinearLayout hint=row();pad(hint,12,4);hint.setBackground(a.bg(a.soft,14));
+  add(hint,tintIcon("link"),21,38);a.spaceHorizontal(hint,8);
+  add(hint,text(count+" 篇笔记未找到",14,a.BLACK,false),0,WRAP_CONTENT);
+  add(hint,text("重新链接",14,a.RED,true),WRAP_CONTENT,40);
+  add(hint,icon("arrow",a.RED,null,null),19,40);
+  hint.setOnClickListener(v->openRecovery());put(parent,hint);
+ }
+ class Recovery{
+  final Store s=a.store;
+  final int from=a.screen;
+  LinkNote old;
+  LinearLayout page;
+  EditText input;
+  ListView list;
+  TextView heading,empty;
+  final ArrayList<LinkNote> notes=new ArrayList<>();
+  String previous="";
+  int first,top;
+  volatile int ticket;
+  boolean busy,more;
+  final Runnable search=()->load(false);
+  CancellationSignal pending;
+  void cancelQuery(){
+   ticket++;a.host.removeCallbacks(search);
+   if(pending!=null)pending.cancel();
+   pending=null;
+  }
+  void back(){
+   if(busy)return;
+   hideKeyboard();cancelQuery();
+   if(from==2){a.detail(a.history.removeLast());return;}
+   if(old!=null){open(null);return;}
+   if(from==ME)profile(tab,false);else if(from==3)preferences();else a.feed(a.mode,false);
+  }
+  void open(LinkNote source){
+   hideKeyboard();cancelQuery();
+   if(source!=null&&input!=null){
+    previous=input.getText().toString();first=list.getFirstVisiblePosition();
+    top=list.getChildCount()==0?0:list.getChildAt(0).getTop();
+   }
+   old=source;notes.clear();more=false;page=col();page.setBackgroundColor(a.WHITE);
+   LinearLayout bar=row();add(bar,icon("back",a.BLACK,"返回",this::back),50,52);
+   add(bar,a.txt(old==null?"重新链接笔记":"选择对应笔记",18,a.BLACK,true),0,52);
+   a.spaceHorizontal(bar,50);put(page,bar);
+   LinearLayout head=col();pad(head,16,6);put(page,head);
+   if(old!=null){
+    LinearLayout origin=col();pad(origin,14,12);origin.setBackground(a.bg(a.soft,14));
+    put(origin,text("原笔记",12,a.RED,true));describe(origin,old,2);put(head,origin);a.space(head,12);
+   }
+   LinearLayout field=row();round(field,14);pad(field,10,0);add(field,icon("search",a.GRAY,null,null),24,44);
+   input=new EditText(a);input.setSingleLine();input.setBackground(null);input.setTextSize(15);
+   input.setHint(old==null?"搜索未找到的笔记":"搜索文件名、路径或摘要");
+   input.setHintTextColor(a.GRAY);input.setTextColor(a.BLACK);pad(input,8,2);
+   if(old==null)input.setText(previous);
+   add(field,input,0,46);
+   View clear=icon("close",a.GRAY,"清空搜索",()->input.setText(""));
+   clear.setVisibility(input.length()==0?View.GONE:View.VISIBLE);add(field,clear,38,44);
+   put(head,field);heading=label("正在查找…");add(head,heading,MATCH_PARENT,39);
+   list=new ListView(a);list.setDivider(new ColorDrawable(a.dark?0x22ffffff:0x10000000));list.setDividerHeight(1);
+   list.setAdapter(adapter);add(page,list,MATCH_PARENT,0);
+   empty=a.txt("",15,a.GRAY,false);pad(empty,28,12);add(page,empty,MATCH_PARENT,0);list.setEmptyView(empty);
+   list.setOnItemClickListener((p,v,i,id)->{
+    if(busy)return;
+    if(i==notes.size()){load(true);return;}
+    LinkNote n=notes.get(i);if(old==null)open(n);else confirm(n);
+   });
+   input.setOnEditorActionListener((v,id,event)->{hideKeyboard();return true;});
+   input.addTextChangedListener(new Watch(){public void afterTextChanged(Editable e){
+    clear.setVisibility(e.length()==0?View.GONE:View.VISIBLE);
+    cancelQuery();first=top=0;a.host.postDelayed(search,180);
+   }});
+   a.show(page,RELINK);load(false);
+  }
+  void describe(LinearLayout box,LinkNote n,int lines){
+   TextView name=text(n.name(),16,a.BLACK,true);ell(name,lines);put(box,name);a.space(box,4);
+   TextView path=label(n.path);ell(path,lines);put(box,path);
+   if(!TextUtils.isEmpty(n.summary)){a.space(box,5);TextView excerpt=text(n.summary,14,a.GRAY,false);ell(excerpt,lines);put(box,excerpt);}
+  }
+  final BaseAdapter adapter=new BaseAdapter(){
+   public int getCount(){return notes.size()+(more?1:0);}
+   public Object getItem(int i){return i<notes.size()?notes.get(i):null;}
+   public long getItemId(int i){return i;}
+   public View getView(int i,View recycled,ViewGroup parent){
+    if(i==notes.size()){TextView next=a.txt("查看更多",15,a.RED,true);pad(next,12,16);return next;}
+    LinkNote n=notes.get(i);LinearLayout item=row();pad(item,16,13);
+    LinearLayout words=col();
+    if(!n.reason.isEmpty()){put(words,text(n.reason,12,a.RED,true));a.space(words,4);}
+    describe(words,n,1);add(item,words,0,WRAP_CONTENT);a.spaceHorizontal(item,8);
+    add(item,icon("arrow",a.GRAY,null,null),22,42);return item;
+   }
+  };
+  void load(boolean append){
+   if(a.root!=page||a.store!=s||busy)return;
+   cancelQuery();CancellationSignal stop=pending=new CancellationSignal();
+   int t=ticket,offset=append?notes.size():0;String q=input.getText().toString().trim();
+   LinkNote source=old;
+   a.io.execute(()->{
+    if(ticket!=t)return;
+    List<LinkNote> found;
+    try{found=s.linkChoices(source,q,offset,stop);}catch(OperationCanceledException canceled){return;}
+    a.runOnUiThread(()->{
+     if(ticket!=t||a.root!=page||a.store!=s)return;
+     if(!append)notes.clear();more=found.size()>LINK_PAGE;
+     notes.addAll(found.subList(0,Math.min(LINK_PAGE,found.size())));
+     heading.setText(!q.isEmpty()?"搜索结果":source==null?"未找到原文件的本地记录":"可能是原笔记 · 按匹配程度排列");
+     empty.setText(!q.isEmpty()?"没有找到匹配的笔记，试试其他关键词":source==null?"没有待链接的记录\n\n刚移动过文件？请在设置中重新扫描笔记库。":"当前库没有可选笔记");
+     adapter.notifyDataSetChanged();
+     if(!append)list.setSelectionFromTop(source==null?first:0,source==null?top:0);
+    });
+   });
+  }
+  void confirm(LinkNote target){
+   hideKeyboard();LinearLayout box=sheet("确认重新链接");
+   put(box,label("原文件"));put(box,text(old.path,15,a.BLACK,true));a.space(box,14);
+   put(box,text("链接到",13,a.RED,true));put(box,text(target.path,15,a.BLACK,true));a.space(box,14);
+   TextView info=label("合并足迹、喜欢、收藏和批注。分组或手动封面冲突时，保留目标笔记的设置。仅更新本地记录，不修改原文件。合并后无法撤销。");
+   pad(info,12,12);round(info,12);put(box,info);a.space(box,12);
+   add(box,button("确认链接",()->apply(target)),MATCH_PARENT,48);cancel(box);present(box,false);
+  }
+  void apply(LinkNote target){
+   if(busy||a.root!=page||a.store!=s)return;
+   LinkNote source=old;busy=true;cancelQuery();dismiss();heading.setText("正在核对文件…");
+   a.index.execute(()->{
+    String result;
+    try{result=s.manualLink(source,target)?null:"文件状态已变化，请重新扫描笔记库";}
+    catch(LinkFailure e){result=e.getMessage();}
+    catch(IOException e){result="文件暂时无法读取，请稍后重试";}
+    catch(android.database.sqlite.SQLiteFullException e){result="本机存储空间不足，请释放空间后重试";}
+    catch(RuntimeException e){result="本地记录合并失败，请重试";}
+    String error=result;
+    List<Row> linked=error==null&&from==2?s.query("id=?",Long.toString(target.id)):Collections.emptyList();
+    a.runOnUiThread(()->{
+     busy=false;if(a.root!=page||a.store!=s)return;
+     if(error!=null){a.toast(error);load(false);return;}
+     a.toast("已链接到「"+target.name()+"」");
+     if(!linked.isEmpty()){
+      if(a.wall!=null)a.wall.dirty=true;
+      a.history.removeLast();a.detail(linked.get(0));return;
+     }
+     a.wall=null;a.home=null;
+     previous="";first=top=0;open(null);
+    });
+   });
+  }
+ }
  static final int INTERESTS=13;
  class InterestPage{
   final Store s=a.store;
@@ -1277,6 +1431,7 @@ final class Experience {
    if(a.scanning){a.toast("正在扫描笔记库");return;}
    new AlertDialog.Builder(a).setTitle("重新扫描笔记库？").setMessage("会重新读取笔记并更新本地索引。大型笔记库可能需要一些时间。").setNegativeButton("取消",null).setPositiveButton("开始扫描",(d,i)->{a.scan(true);preferences();}).show();
   });
+  option(library,"link","重新链接笔记","",this::openRecovery);
   LinearLayout sources=group(body,"话题来源");
   topicSwitch(sources,a.store,Store.TAGS,"hash","标签","将笔记标签作为话题");
   topicSwitch(sources,a.store,Store.FOLDERS,"folder","文件夹","同时包含子文件夹中的笔记");

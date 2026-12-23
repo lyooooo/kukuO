@@ -132,6 +132,7 @@ class Store {
   db.execSQL("CREATE INDEX IF NOT EXISTS review ON item(review,id)");
   db.execSQL("CREATE INDEX IF NOT EXISTS saved ON item(saved DESC,id DESC) WHERE saved>0");
   db.execSQL("CREATE INDEX IF NOT EXISTS location ON item(path)");
+  db.execSQL("CREATE INDEX IF NOT EXISTS missing_local ON item(miss) WHERE miss>0");
   db.execSQL("CREATE INDEX IF NOT EXISTS title ON item(title)");
   db.execSQL("CREATE TABLE IF NOT EXISTS image(doc TEXT PRIMARY KEY,path TEXT,base TEXT,mtime INTEGER,bytes INTEGER,miss INTEGER DEFAULT 0)");
   db.execSQL("CREATE INDEX IF NOT EXISTS image_path ON image(path)");
@@ -232,6 +233,19 @@ class Store {
    }finally{db.endTransaction();}
   }
   migratePersonal();
+  // Pending arrivals survive an interrupted inventory. A single upgrade pass also
+  // considers pairs that older versions have already split into two rows.
+  db.execSQL("CREATE TABLE IF NOT EXISTS rename_pending(note INTEGER PRIMARY KEY,fresh INTEGER NOT NULL)");
+  try(Cursor columns=db.rawQuery("SELECT * FROM item LIMIT 0",null)){
+   if(columns.getColumnIndex("body_key")<0){
+    db.beginTransactionNonExclusive();
+    try{
+     db.execSQL("ALTER TABLE item ADD COLUMN body_key BLOB");
+     db.execSQL("INSERT OR IGNORE INTO rename_pending SELECT id,0 FROM item WHERE hidden=0 AND miss=0");
+     db.setTransactionSuccessful();
+    }finally{db.endTransaction();}
+   }
+  }
   last=DatabaseUtils.longForQuery(db,"SELECT coalesce(max(last),0) FROM meta",null);
  }
  // cid=0 is a note. Annotation IDs are positive and stable across edits.
@@ -430,7 +444,9 @@ class Store {
  Uri uri(String doc){return DocumentsContract.buildDocumentUriUsingTree(tree,doc);}
  String read(String doc,int limit)throws IOException{return Notes.body(raw(doc,limit));}
  String raw(String doc,int limit)throws IOException{
-  try(Reader in=new InputStreamReader(cr.openInputStream(uri(doc)),StandardCharsets.UTF_8)){
+  InputStream stream=cr.openInputStream(uri(doc));
+  if(stream==null)throw new IOException("No document stream");
+  try(Reader in=new InputStreamReader(stream,StandardCharsets.UTF_8)){
    char[] buf=new char[4096];StringBuilder b=new StringBuilder();
    while(b.length()<limit){
     int n=in.read(buf,0,Math.min(limit-b.length(),buf.length));
@@ -685,10 +701,8 @@ class Store {
   int changed=0,errors=0;boolean notified=false;unknownImageStamp=deep;
   // Disk-backed scratch inventory. All statements use short transactions, no open transaction during SAF reads.
   boolean verifyMissing=System.currentTimeMillis()-last>=900000;
-  if(verifyMissing){
-   db.execSQL("CREATE TABLE IF NOT EXISTS seen(doc TEXT PRIMARY KEY) WITHOUT ROWID");
-   db.execSQL("DELETE FROM seen");
-  }
+  db.execSQL("CREATE TABLE IF NOT EXISTS seen(doc TEXT PRIMARY KEY) WITHOUT ROWID");
+  db.execSQL("DELETE FROM seen");
   ArrayList<ContentValues> notes=new ArrayList<>(),pics=new ArrayList<>();
   ArrayList<String> seen=new ArrayList<>();
   String match=" WHERE doc=? AND mtime=? AND bytes=? AND path=? AND miss=0 AND hidden=0";
@@ -721,22 +735,26 @@ class Store {
       continue;
      }
      long mt=c.getLong(3),sz=c.isNull(4)?-1:c.getLong(4);
-     if(verifyMissing)seen.add(doc);
+     if(md||verifyMissing)seen.add(doc);
      boolean same=!deep&&mt>0&&sz>=0&&unchanged(md?noteCheck:photoCheck,doc,mt,sz,path);
      if(!same){
       ContentValues v=new ContentValues();
       v.put("doc",doc);v.put("path",path);v.put("mtime",mt);v.put("bytes",sz);v.put("miss",0);v.put("hidden",0);
       if(md){
-       String s;
-       try{String full=raw(doc,131072);s=Notes.body(full);
+       String s;boolean fullLengthAtLimit;
+       try{String full=raw(doc,131072);fullLengthAtLimit=full.length()==131072;s=Notes.body(full);
         v.put("tagged",2);v.put("_tags",String.join("\n",Notes.tags(full)));
        }catch(Exception e){errors++;continue;}
        v.put("samples",sample(doc,s,sz));
+       String text=s.replaceFirst("^# +[^\\n]*","").trim();
+       // Reuse the bounded preview. Never treat a truncated prefix as a full match.
+       if(text.isEmpty()||fullLengthAtLimit)v.putNull("body_key");
+       else v.put("body_key",bodyKey(text));
        Matcher h=Notes.HEAD.matcher(s);
        String title=h.find()?h.group(1).trim():n.substring(0,n.length()-3);
        v.put("title",Notes.cut(title,180));
        v.put("folder",d[1].isEmpty()?name:d[1].substring(0,d[1].length()-1));
-       v.put("summary",Notes.cut(Notes.plain(s.replaceFirst("^# +[^\\n]*","")),160));
+       v.put("summary",Notes.cut(Notes.plain(text),160));
        List<String> imgs=Notes.images(s);v.put("cover",imgs.isEmpty()?null:imgs.get(0));
        notes.add(v);changed++;
       }else{if(mt<=0||sz<0)unknownImageStamp=true;v.put("base",n);pics.add(v);}
@@ -752,21 +770,209 @@ class Store {
   if(errors>0)throw new IOException();
   publishCounts(totals);
   long now=System.currentTimeMillis();
-  if(verifyMissing){
+  boolean arrivals=DatabaseUtils.longForQuery(db,"SELECT EXISTS(SELECT 1 FROM rename_pending)",null)!=0;
+  {
    long old=count(),present=DatabaseUtils.longForQuery(db,"SELECT count(*) FROM item WHERE hidden=0 AND doc IN (SELECT doc FROM seen)",null);
    if(old>0&&(present==0||present*2<old))throw new IOException();
    db.beginTransactionNonExclusive();
    try{
-    try(SQLiteStatement missing=db.compileStatement("UPDATE item SET miss=miss+1 WHERE hidden=0 AND miss<2 AND doc NOT IN (SELECT doc FROM seen)");
-        SQLiteStatement images=db.compileStatement("UPDATE image SET miss=miss+1 WHERE miss<2 AND doc NOT IN (SELECT doc FROM seen)")){
-     if(missing.executeUpdateDelete()>0)notesRevision++;
-     if(images.executeUpdateDelete()>0)imageRevision++;
+    if(arrivals)reconcileRenames();
+    // A recent successful scan may flag a missing file, but only the
+    // periodic verification may promote a first miss to a hidden row.
+    if(!verifyMissing){
+     try(SQLiteStatement absent=db.compileStatement("UPDATE item SET miss=1 WHERE hidden=0 AND miss=0 AND doc NOT IN (SELECT doc FROM seen)")){
+      if(absent.executeUpdateDelete()>0)notesRevision++;
+     }
+    }else{
+     try(SQLiteStatement missing=db.compileStatement("UPDATE item SET miss=miss+1 WHERE hidden=0 AND miss<2 AND doc NOT IN (SELECT doc FROM seen)");
+         SQLiteStatement images=db.compileStatement("UPDATE image SET miss=miss+1 WHERE miss<2 AND doc NOT IN (SELECT doc FROM seen)")){
+      if(missing.executeUpdateDelete()>0)notesRevision++;
+      if(images.executeUpdateDelete()>0)imageRevision++;
+     }
+     db.execSQL("DELETE FROM meta");db.execSQL("INSERT INTO meta VALUES(?)",new Object[]{now});
     }
-    db.execSQL("DELETE FROM meta");db.execSQL("INSERT INTO meta VALUES(?)",new Object[]{now});
     db.setTransactionSuccessful();
    }finally{db.endTransaction();}
-   last=now;
+   if(verifyMissing)last=now;
   }
+ }
+ static byte[] bodyKey(String text){
+  try{return java.security.MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));}
+  catch(java.security.NoSuchAlgorithmException impossible){throw new AssertionError(impossible);}
+ }
+ // Only user-related missing rows need a recovery prompt. Excluded files stay private.
+ static final String LOST="i.hidden=0 AND i.miss>0 AND (i.review>0 OR i.saved>0 OR i.liked=1 "+
+  "OR EXISTS(SELECT 1 FROM annotation WHERE note=i.id) OR EXISTS(SELECT 1 FROM note_cover WHERE note=i.id AND manual=1))";
+ long missingCount(){return DatabaseUtils.longForQuery(db,"SELECT count(*) FROM item i WHERE "+LOST,null);}
+ static final class LinkNote{
+  final long id,mtime,bytes;
+  final String path,doc,summary,reason;
+  LinkNote(Cursor c,String why){
+   id=c.getLong(0);path=c.getString(1);doc=c.getString(2);summary=c.getString(3);
+   mtime=c.getLong(4);bytes=c.getLong(5);reason=why;
+  }
+  String name(){return Notes.title(null,path);}
+ }
+ LinkNote unavailable(Row r,boolean gone){
+  String[] args={""+r.id,r.doc,r.path};
+  if(gone){
+   ContentValues first=new ContentValues();first.put("miss",1);
+   if(db.update("item",first,"id=? AND doc=? AND path=? AND miss=0 AND hidden=0",args)>0)notesRevision++;
+  }
+  try(Cursor c=db.rawQuery("SELECT id,path,doc,summary,mtime,bytes FROM item i WHERE id=? AND doc=? AND path=? AND "+LOST,args)){
+   return c.moveToFirst()?new LinkNote(c,""):null;
+  }
+ }
+ static final int LINK_PAGE=32;
+ List<LinkNote> linkChoices(LinkNote old,String term,int offset){
+  return linkChoices(old,term,offset,null);
+ }
+ List<LinkNote> linkChoices(LinkNote old,String term,int offset,android.os.CancellationSignal stop){
+  boolean missing=old==null;
+  String rank=missing?"0":
+   "CASE WHEN i.body_key=o.body_key THEN 6 WHEN length(o.summary)>0 AND i.summary=o.summary THEN 5 "+
+   "WHEN length(o.title)>0 AND i.title=o.title THEN 4 WHEN length(o.summary)>=12 AND substr(i.summary,1,12)=substr(o.summary,1,12) THEN 3 "+
+   "WHEN i.bytes=o.bytes AND i.bytes>0 AND i.mtime=o.mtime AND i.mtime>0 THEN 2 WHEN i.folder=o.folder THEN 1 ELSE 0 END";
+  String[] hints={"","同一文件夹","大小和时间相同","开头相似","标题相同","摘要相同","正文匹配"};
+  String sql="SELECT i.id,i.path,i.doc,i.summary,i.mtime,i.bytes,"+rank+" AS score,i.liked,i.saved,i.review FROM item i "+
+   (missing?"WHERE "+LOST:"JOIN item o ON o.id=? WHERE i.miss=0 AND i.hidden=0 AND o.miss>0 AND o.hidden=0");
+  ArrayList<String> args=new ArrayList<>();
+  if(!missing)args.add(""+old.id);
+  if(!term.isEmpty()){
+   sql+=" AND (instr(lower(i.path),lower(?)) OR instr(lower(i.title),lower(?)) OR instr(lower(i.summary),lower(?)))";
+   for(int k=0;k<3;k++)args.add(term);
+  }
+  sql+=(missing?" ORDER BY max(i.review,i.saved) DESC":" ORDER BY score DESC,i.mtime DESC")+",i.id LIMIT "+(LINK_PAGE+1)+" OFFSET "+offset;
+  List<LinkNote> result=new ArrayList<>();
+  try(Cursor c=db.rawQuery(sql,args.toArray(new String[0]),stop)){
+   while(c.moveToNext()){
+    int score=c.getInt(6);
+    String why=missing?(c.getLong(8)>0?"本地收藏":c.getInt(7)>0?"喜欢":c.getLong(9)>0?"足迹":"批注或封面"):hints[score];
+    result.add(new LinkNote(c,why));
+   }
+  }
+  return result;
+ }
+ boolean linkCurrent(LinkNote n,boolean missing){
+  return DatabaseUtils.longForQuery(db,"SELECT count(*) FROM item i WHERE i.id=? AND i.doc=? AND i.path=? AND "+
+   "coalesce(i.mtime,0)=CAST(? AS INTEGER) AND coalesce(i.bytes,0)=CAST(? AS INTEGER) AND "+(missing?LOST:"i.miss=0 AND i.hidden=0"),
+   new String[]{""+n.id,n.doc,n.path,""+n.mtime,""+n.bytes})==1;
+ }
+ static final class LinkFailure extends IOException{
+  LinkFailure(String reason){super(reason);}
+ }
+ // A moved SAF document may throw SecurityException even when the tree grant
+ // is intact. Only a complete listing from that tree can establish absence.
+ private boolean originalAbsent(LinkNote old,LinkNote target)throws IOException{
+  try{raw(old.doc,1);return false;}
+  catch(IOException|RuntimeException stale){/* verify independently below */}
+  String parent=DocumentsContract.getTreeDocumentId(tree);
+  String[] parts=old.path.split("/",-1);
+  String[] fields={Document.COLUMN_DISPLAY_NAME,Document.COLUMN_DOCUMENT_ID};
+  try{
+   for(int i=0;i<parts.length;i++){
+    String found=null;
+    try(Cursor c=cr.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree,parent),fields,null,null,null)){
+     if(c==null||c.getExtras().getBoolean(DocumentsContract.EXTRA_LOADING)||
+        c.getExtras().containsKey(DocumentsContract.EXTRA_ERROR))throw new IOException();
+     while(c.moveToNext()){
+      String name=c.getString(0),id=c.getString(1);
+      if(name==null||id==null)throw new IOException();
+      if(old.doc.equals(id))return false;
+      if(parts[i].equals(name)){
+       if(found!=null)throw new IOException();
+       found=id;
+      }
+     }
+    }
+    if(found==null)return true;
+    parent=found;
+   }
+   // The user may have picked a re-created document at exactly the old path.
+   return target.doc.equals(parent)&&old.path.equals(target.path);
+  }catch(SecurityException denied){throw new LinkFailure("无法读取原目录，请检查笔记库的读取授权");}
+  catch(IOException|RuntimeException incomplete){throw new LinkFailure("原目录暂时无法核对，请等待同步完成后重新扫描");}
+ }
+ // Called on the index executor. Keep the live ID so cached feed links still resolve.
+ boolean manualLink(LinkNote old,LinkNote target)throws IOException{
+  synchronized(lock){
+   if(stopped||old.id==target.id||!linkCurrent(old,true)||!linkCurrent(target,false))return false;
+   if(!originalAbsent(old,target))return false;
+   try{raw(target.doc,1);}
+   catch(FileNotFoundException gone){throw new LinkFailure("目标笔记已不可用，请重新扫描后再选择");}
+   catch(SecurityException denied){throw new LinkFailure("无法读取目标笔记，请检查笔记库的读取授权");}
+   catch(IOException|RuntimeException offline){throw new LinkFailure("目标笔记暂时无法读取，请确认文件已下载到本机");}
+   db.beginTransactionNonExclusive();
+   try{
+    if(stopped||!linkCurrent(old,true)||!linkCurrent(target,false))return false;
+    Object[] args={target.id,old.id};
+    db.execSQL("UPDATE annotation SET note=? WHERE note=?",args);
+    db.execSQL("UPDATE OR IGNORE reaction SET note=? WHERE note=?",args);
+    db.execSQL("UPDATE OR IGNORE filing SET note=? WHERE note=?",args);
+    db.execSQL("DELETE FROM note_cover WHERE note=? AND manual=0 AND EXISTS(SELECT 1 FROM note_cover WHERE note=? AND manual=1)",args);
+    db.execSQL("UPDATE OR IGNORE note_cover SET note=? WHERE note=?",args);
+    db.execSQL("UPDATE item SET liked=max(liked,(SELECT liked FROM item WHERE id=?)),saved=max(saved,(SELECT saved FROM item WHERE id=?)),review=max(review,(SELECT review FROM item WHERE id=?)) WHERE id=?",
+     new Object[]{old.id,old.id,old.id,target.id});
+    for(String table:new String[]{"note_cover","note_tag","cover_phrase","phrase_pending","follow_update","rename_pending"})
+     db.execSQL("DELETE FROM "+table+" WHERE note=?",new Object[]{old.id});
+    db.execSQL("DELETE FROM item WHERE id=?",new Object[]{old.id});
+    db.setTransactionSuccessful();
+   }finally{db.endTransaction();}
+   notesRevision++;shelfCounts=null;return true;
+  }
+ }
+ // Only after a complete directory walk. A live original, duplicate template,
+ // ambiguous move or an excluded file must never donate its personal data.
+ void reconcileRenames(){
+  if(DatabaseUtils.longForQuery(db,"SELECT EXISTS(SELECT 1 FROM item WHERE hidden=0 AND doc NOT IN (SELECT doc FROM seen))",null)!=0){
+   ArrayList<long[]> pairs=new ArrayList<>();
+   String live="doc IN (SELECT doc FROM seen)";
+   String sql="SELECT max(CASE WHEN NOT ("+live+") THEN id END) AS gone,"+
+    "max(CASE WHEN "+live+" AND id IN (SELECT note FROM rename_pending) THEN id END) AS arrived "+
+    // Shared diary templates can have identical 160-character previews.
+    // Use the full key unless an older row in that group lacks one.
+    "FROM item WHERE hidden=0 GROUP BY CASE WHEN body_key IS NULL OR summary IN "+
+    "(SELECT summary FROM item WHERE hidden=0 AND body_key IS NULL) THEN summary ELSE body_key END "+
+    "HAVING count(*)=2 AND gone IS NOT NULL AND arrived IS NOT NULL";
+   try(Cursor c=db.rawQuery(sql,null)){
+    while(c.moveToNext())pairs.add(new long[]{c.getLong(0),c.getLong(1)});
+   }
+   for(long[] pair:pairs)relink(pair[0],pair[1]);
+  }
+  db.execSQL("DELETE FROM rename_pending");
+ }
+ void relink(long old,long next){
+  String[] args={Long.toString(old),Long.toString(next)};
+  // Older indexes and long notes only have a preview. Require corroborating
+  // file metadata as well. Never match on title or timestamps alone.
+  String query="SELECT n.doc,n.path,n.folder,n.title,n.summary,n.cover,n.mtime,n.bytes,n.samples,n.tagged,n.body_key,"+
+   "max(o.review,n.review) AS review,max(o.saved,n.saved) AS saved,max(o.liked,n.liked) AS liked "+
+   "FROM item o,item n JOIN rename_pending p ON p.note=n.id WHERE o.id=? AND n.id=? "+
+   "AND (p.fresh=1 OR o.miss>0) AND (o.miss<2 OR (o.mtime>0 AND o.mtime=n.mtime)) "+
+   "AND ((o.body_key IS NOT NULL AND o.body_key=n.body_key) OR "+
+   "((o.body_key IS NULL OR n.body_key IS NULL) AND length(o.summary)>0 AND o.summary=n.summary "+
+   "AND o.cover IS n.cover AND o.bytes>0 AND o.bytes=n.bytes AND o.mtime>0 AND o.mtime=n.mtime))";
+  ContentValues values=new ContentValues();
+  try(Cursor c=db.rawQuery(query,args)){
+   if(!c.moveToFirst())return;
+   DatabaseUtils.cursorRowToContentValues(c,values);
+  }
+  values.put("miss",0);
+  // Retain the original id, including its annotation IDs and cover. Merge any
+  // activity on the new row before deleting it (clear_personal runs on delete).
+  Object[] ids={old,next};
+  db.execSQL("UPDATE annotation SET note=? WHERE note=?",ids);
+  db.execSQL("UPDATE OR IGNORE reaction SET note=? WHERE note=?",ids);
+  db.execSQL("UPDATE OR IGNORE filing SET note=? WHERE note=?",ids);
+  db.execSQL("UPDATE OR IGNORE note_cover SET note=? WHERE note=?",ids);
+  db.execSQL("DELETE FROM note_cover WHERE note=?",new Object[]{next});
+  for(String table:new String[]{"note_tag","cover_phrase","phrase_pending","follow_update"}){
+   db.execSQL("DELETE FROM "+table+" WHERE note=?",new Object[]{old});
+   db.execSQL("UPDATE "+table+" SET note=? WHERE note=?",ids);
+  }
+  db.delete("item","id=?",new String[]{args[1]});
+  db.update("item",values,"id=?",new String[]{args[0]});
+  notesRevision++;
  }
  void flush(List<ContentValues> notes,List<ContentValues> pics,List<String> seen){
   if(notes.isEmpty()&&pics.isEmpty()&&seen.isEmpty())return;
@@ -779,6 +985,7 @@ class Store {
     String tags=v.getAsString("_tags");v.remove("_tags");
     if(db.update("item",v,"doc=?",new String[]{v.getAsString("doc")})==0){
      v.put("id",(rand.nextLong()&0x3fffffffffffffffL)+1);db.insertOrThrow("item",null,v);
+     db.execSQL("INSERT INTO rename_pending VALUES(?,1)",new Object[]{v.getAsLong("id")});
     }
     long note=v.containsKey("id")?v.getAsLong("id"):DatabaseUtils.longForQuery(db,"SELECT id FROM item WHERE doc=?",new String[]{v.getAsString("doc")});
     db.execSQL("DELETE FROM note_tag WHERE note=?",new Object[]{note});

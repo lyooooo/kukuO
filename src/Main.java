@@ -358,9 +358,12 @@ public class Main extends Activity {
   awaiting=null;topicTicket++;refreshTopics=topTopics=null;
   if(v.getBackground()==null)v.setBackgroundColor(WHITE);
   if(page!=8)exclusions=null;
+  if(page!=Experience.RELINK&&ux.recovery!=null){
+   ux.recovery.cancelQuery();ux.recovery=null;
+  }
   if(page!=Experience.FOLLOWING)ux.updateListDots=null;
   if(page!=Experience.CHANNEL)ux.channelScroll=null;
-  if(page!=3&&page!=6&&page!=7&&page!=8&&page!=Experience.INTERESTS)ux.settingsScroll=null;
+  if(page!=3&&page!=6&&page!=7&&page!=8&&page!=Experience.INTERESTS&&page!=Experience.RELINK)ux.settingsScroll=null;
   if(page!=Experience.ME)ux.profileScroll=null;
   if(page!=Experience.SEARCH){ux.cancelSearch();ux.pendingInput=null;ux.searchBody=null;ux.searchScroll=null;ux.field=null;}
   recoverReader=null;readingScroll=null;closeReader();screen=page;if(page==1)refreshDots();root=v;host.removeAllViews();host.addView(v,new FrameLayout.LayoutParams(MATCH_PARENT,MATCH_PARENT));
@@ -388,6 +391,7 @@ public class Main extends Activity {
   boolean returning=!active;super.onResume();active=true;retryImages();
   if(store!=null){
    if(!granted(store.tree)){disconnect();welcome();toast("授权已失效，请重新选择");return;}
+   if(returning&&!scanning)store.stopped=false;
    if(returning&&screen==Experience.SEARCH)ux.loadResults();
    resumeReader();watch();if(screen==3||screen==1&&mode==4)syncConfig();if(quickReturn||System.currentTimeMillis()-store.last>900000)scan(false);
    else if(returning&&!scanning)checkFollows(store);
@@ -565,13 +569,15 @@ public class Main extends Activity {
      if(bg!=BG||ink!=BLACK||accent!=RED||paper!=WHITE||muted!=GRAY)feed(mode,false);
      else{
       if(changed||mode==4&&bookmarks){
+       if(wall.linkHint!=null)wall.linkHint.run();
        wall.dirty=true;
        if(wall.getScrollY()==0&&!wall.touching)wall.reload(wall.requestedSeed);
        if(beforeNotes!=s.notesRevision&&wall.filters!=null)wall.filters.run();
       }
       wall.footer();
      }
-    }else if(screen==8)exclusions.reload();
+    }else if(screen==Experience.RELINK)ux.recovery.load(false);
+    else if(screen==8)exclusions.reload();
     else if(screen==3){palette();prefsPage();}
     else if(changed){
      if(screen==Experience.ME){ux.profileY=ux.profileScroll.getScrollY();ux.profile(ux.tab,false);}
@@ -786,6 +792,14 @@ public class Main extends Activity {
    w.previous=action("撤回",13,RED,w::previousBatch);w.previous.setVisibility(View.GONE);
    add(filters,w.previous,64,43,0);
   }
+  if(mode==2||mode==6||mode==7){
+   LinearLayout hint=ux.col();ux.pad(hint,16,0);ux.put(b,hint);
+   w.linkHint=()->io.execute(()->{
+    long lost=s.missingCount();
+    runOnUiThread(()->{if(root==b){hint.removeAllViews();ux.recoveryHint(hint,lost);}});
+   });
+   w.linkHint.run();
+  }
   add(b,w,MATCH_PARENT,0,1);nav(b,mode);home=b;show(b,1);awaitFrame(b);
   if(mode==0){
    b.removeView(filters);ux.followStrip(b,w,s);
@@ -819,6 +833,7 @@ public class Main extends Activity {
   w.load();w.filters.run();
  }
  class Wall extends ScrollView{
+  Runnable linkHint;
   ExcerptPicker excerpts=new ExcerptPicker();long seed=pivot,requestedSeed=pivot;
   final boolean randomFeed=mode==1||mode==3&&!topicRecent;
   final HashSet<Long> inserted=new HashSet<>();
@@ -1536,9 +1551,19 @@ public class Main extends Activity {
   add(bar,ux.icon("back",BLACK,"返回",this::onBackPressed),48,52,0);
   String directory=r.dir().isEmpty()?"/":r.dir();
   String leaf=directory.equals("/")?"根目录":directory.substring(directory.lastIndexOf('/')+1);
-  TextView title=txt(leaf,15,BLACK,true);title.setContentDescription(ux.folderName(directory));
-  title.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);title.setSingleLine();title.setEllipsize(TextUtils.TruncateAt.END);
-  ux.inline(title,"folder",19);add(bar,title,0,52,1);
+  String filename=Notes.title(null,r.path);
+  LinearLayout identity=box(true);identity.setGravity(Gravity.CENTER_VERTICAL);
+  TextView title=txt(filename,16,BLACK,true),folder=txt(leaf,12,GRAY,false);
+  for(TextView line:new TextView[]{title,folder}){
+   line.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);line.setSingleLine();line.setEllipsize(TextUtils.TruncateAt.END);
+  }
+  ux.inline(folder,"folder",14);
+  add(identity,title,MATCH_PARENT,WRAP_CONTENT,0);
+  add(identity,folder,MATCH_PARENT,WRAP_CONTENT,0);
+  identity.setContentDescription(filename+"，"+ux.folderName(directory)+"，查看完整路径");
+  identity.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("笔记信息")
+    .setMessage(filename+"\n\n"+r.path).setPositiveButton("知道了",null).show());
+  add(bar,identity,0,WRAP_CONTENT,1);spaceHorizontal(bar,6);
   TextView follow=action("关注",13,RED,()->{});GradientDrawable pill=bg(WHITE,20);pill.setStroke(dp(1),RED);follow.setBackground(pill);
   follow.setEnabled(false);
   io.execute(()->{
@@ -1552,21 +1577,27 @@ public class Main extends Activity {
    io.execute(()->s.setFollow(directory,f));
    toast((f?"已关注文件夹 · ":"已取消关注 · ")+ux.folderName(directory));
   });
-  follow.setContentDescription("关注文件夹 "+leaf);add(bar,follow,76,38,0);spaceHorizontal(bar,4);add(bar,ux.icon("more",BLACK,"更多操作",()->ux.more(r)),48,48,0);spaceHorizontal(bar,4);add(b,bar,MATCH_PARENT,54,0);
+  follow.setContentDescription("关注文件夹 "+leaf);add(bar,follow,76,38,0);spaceHorizontal(bar,4);add(bar,ux.icon("more",BLACK,"更多操作",()->ux.more(r)),48,48,0);spaceHorizontal(bar,4);bar.setMinimumHeight(dp(54));add(b,bar,MATCH_PARENT,WRAP_CONTENT,0);
   ScrollView scroll=new ScrollView(this);LinearLayout article=box(true);scroll.addView(article);add(b,scroll,MATCH_PARENT,0,1);
   Experience.Discussion discussion=ux.new Discussion(r,b,scroll,focus);
   discussion.controls(b);show(b,2);readingScroll=scroll;restoreY=0;recoveries=0;
   add(article,txt("正在读取…",15,GRAY,false),MATCH_PARENT,100,0);
   io.execute(()->{
-   String content;
+   String content;Store.LinkNote missing=null;
    try{String raw=s.raw(r.doc,131072);r.createdDate=Notes.creationDate(raw);content=Notes.body(raw);s.db.execSQL("UPDATE item SET review=? WHERE id=?",new Object[]{System.currentTimeMillis(),r.id});}
-   catch(Exception e){content="文件暂不可用，以下为缓存摘要。\n\n"+r.summary;}
-   String body=content;List<String> tags=s.tags(r.id);
+   catch(Exception e){missing=s.unavailable(r,e instanceof FileNotFoundException);content="文件暂不可用，以下为缓存摘要。\n\n"+r.summary;}
+   Store.LinkNote lost=missing;String body=content;List<String> tags=s.tags(r.id);
    runOnUiThread(()->{
     if(root!=b)return;
     article.removeAllViews();
     LinearLayout inner=box(true);inner.setPadding(dp(16),dp(16),dp(16),dp(32));add(article,inner,MATCH_PARENT,WRAP_CONTENT,0);
 
+    if(lost!=null){
+     TextView link=ux.inline(action("重新链接笔记",15,RED,()->{
+      ux.recovery=ux.new Recovery();ux.recovery.open(lost);
+     }),"link",18);
+     link.setBackground(bg(soft,14));add(inner,link,MATCH_PARENT,48,0);space(inner,12);
+    }
     add(inner,richText(r,body),MATCH_PARENT,WRAP_CONTENT,0);
     if(!tags.isEmpty()){
      HorizontalScrollView tagStrip=new HorizontalScrollView(this);LinearLayout labels=box(false);tagStrip.addView(labels);
@@ -1689,6 +1720,7 @@ public class Main extends Activity {
  }
  public void onBackPressed(){
   if(screen==4)return;
+  if(screen==Experience.RELINK){ux.recovery.back();return;}
   if(screen==Experience.FOLLOWING){ux.leaveFollowing();return;}
   if(screen==Experience.CHANNEL){ux.leaveChannel();return;}
   if(screen==Experience.SEARCH){ux.returnFromSearch();return;}

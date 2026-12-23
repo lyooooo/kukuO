@@ -29,5 +29,5 @@ body.theme-dark{--soft:#382b55;--line:#413753;--muted:#beb4d0}
 #body blockquote strong:first-child{color:inherit}
 #body hr{border:0;height:1px;margin:18px 0;background:var(--line)}
 #body>ol:not([start]){counter-reset:step;list-style:none;padding-left:0;margin:12px 0 18px}
-#body>ol:not([start])>li{position:relative;counter-increment:step;padding-left:32px;margin:9px 0}
+#body>ol:not([start])>li{position:relative;counter-increment:step;min-height:26px;min-height:max(26px,1.82em);padding-left:32px;margin:9px 0}
 #body>ol:not([start])>li:before{content:counter(step);position:absolute;left:0;top:.19em;min-width:23px;height:23px;text-align:center;border-radius:20px;font:bold 13px/23px Round,sans-serif;background:var(--soft);color:var(--accent)}

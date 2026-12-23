@@ -339,7 +339,11 @@ function exportList(list){
    let marker=group.tagName==='OL'?(n++)+'.':depth%2?'○':'•';
    const part=document.createElement('div');
    function flush(){
-    if(!part.textContent.trim()){part.replaceChildren();return;}
+    if(!part.textContent.trim()){
+     // Empty Markdown items still own a marker, including parents of nested lists.
+     if(marker)rows.push([depth,marker,'']);
+     marker='';part.replaceChildren();return;
+    }
     const first=part.querySelector('p')||part;
     const t=first.firstChild;
     if(t&&t.nodeType===3)t.data=t.data.replace(/^\s*(☐|☑|\[[ xX]\])\s+/,(_,m)=>{
@@ -386,7 +390,11 @@ function exportBlocks(){
    }else if(el.tagName==='HR')rows[rows.length-1].push('');
    else if(el.tagName==='OL'||el.tagName==='UL'){
     const items=exportList(el);
-    if(items)rows[rows.length-1].push(items);
+    if(items){
+     const row=rows[rows.length-1];
+     if(!kind.trim())row[2]=items.map(item=>item[1]).join(' ').slice(0,55);
+     row.push(items);
+    }
    }
   }
  }
