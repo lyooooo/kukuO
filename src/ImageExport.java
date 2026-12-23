@@ -9,6 +9,7 @@ import android.webkit.WebView;
 import android.widget.*;
 import java.util.ArrayList;
 import java.io.*;
+import java.util.concurrent.*;
 import org.json.*;
 import static android.view.ViewGroup.LayoutParams.*;
 
@@ -20,6 +21,28 @@ final class ImageExport {
  final ArrayList<Integer> tops=new ArrayList<>(),ends=new ArrayList<>();
  final ArrayList<String> labels=new ArrayList<>();
  final android.util.SparseArray<CharSequence> quotes=new android.util.SparseArray<>();
+ static final class Item {
+  final int depth;final String marker;final CharSequence text;
+  Item(JSONArray row)throws JSONException{
+   depth=row.getInt(0);marker=row.getString(1);
+   String html=row.getString(2);
+   CharSequence body=html.indexOf('<')<0&&html.indexOf('&')<0?html:
+    android.text.Html.fromHtml(html,android.text.Html.FROM_HTML_MODE_COMPACT);
+   int n=body.length();while(n>0&&body.charAt(n-1)=='\n')n--;
+   text=body.subSequence(0,n);
+  }
+ }
+ final android.util.SparseArray<ArrayList<Item>> lists=new android.util.SparseArray<>();
+ void listBlock(int index,JSONArray rows)throws JSONException{
+  ArrayList<Item> items=new ArrayList<>();
+  StringBuilder plain=new StringBuilder();
+  for(int i=0;i<rows.length();i++){
+   Item item=new Item(rows.getJSONArray(i));items.add(item);
+   if(i>0)plain.append('\n');
+   plain.append(item.marker).append(' ').append(item.text);
+  }
+  lists.put(index,items);lines.set(index,plain.toString());
+ }
  void quoteBlock(int index,String html){
   if(html.isEmpty()){quotes.put(index,"");return;}
   android.text.Spanned value=android.text.Html.fromHtml(html,android.text.Html.FROM_HTML_MODE_COMPACT);
@@ -101,18 +124,25 @@ final class ImageExport {
   raster(out,page,from,to,paper);
   drawRules(out,from,to);
  }
- static void raster(Canvas out,View view,int from,int to,int paper){
+ Bitmap scratch;
+ void raster(Canvas out,View view,int from,int to,int paper){
   int w=view.getWidth();
   if(w<=0||from<0||to<=from||to>view.getHeight())throw new IllegalArgumentException();
   // Reuse a bounded strip, including one overlap row for bilinear filtering.
   int step=Math.max(1,1048576/w-2);
-  Bitmap pixels=Bitmap.createBitmap(w,Math.min(to-from,step+2),Bitmap.Config.ARGB_8888);
+  Rect clip=out.getClipBounds();
+  int first=Math.max(from,from+clip.top-2),last=Math.min(to,from+clip.bottom+2);
+  if(first>=last)return;
+  int needed=Math.min(to-from,step+2);
+  if(scratch==null||scratch.getWidth()!=w||scratch.getHeight()<needed){
+   releaseScratch();scratch=Bitmap.createBitmap(w,needed,Bitmap.Config.ARGB_8888);
+  }
+  Bitmap pixels=scratch;
   Canvas raw=new Canvas(pixels);
   Paint filter=new Paint(Paint.FILTER_BITMAP_FLAG);
   Rect src=new Rect(),dst=new Rect();
-  try{
-   for(int y=from;y<to;){
-    int end=Math.min(to,y+step),start=Math.max(from,y-1),stop=Math.min(to,end+1);
+  for(int y=first;y<last;){
+    int end=Math.min(last,y+step),start=Math.max(from,y-1),stop=Math.min(to,end+1);
     pixels.eraseColor(paper);
     raw.save();
     raw.clipRect(0,0,w,stop-start);
@@ -124,8 +154,8 @@ final class ImageExport {
     out.drawBitmap(pixels,src,dst,filter);
     out.restore();y=end;
    }
-  }finally{pixels.recycle();}
  }
+ void releaseScratch(){if(scratch!=null){scratch.recycle();scratch=null;}}
 
  int first,last,seenFirst=-1,seenLast;
  boolean busy;
@@ -151,7 +181,10 @@ final class ImageExport {
        if(end>sourceHeight()+3){waitMessage();return;}
        int index=lines.size();
        block((int)Math.floor(r.getDouble(0)*scale),end,r.getString(2),r.isNull(3)?null:r.getString(3));
-       if(lines.size()>index&&r.length()>4)quoteBlock(index,r.getString(4));
+       if(lines.size()>index&&r.length()>4){
+        if(r.optJSONArray(4)!=null)listBlock(index,r.getJSONArray(4));
+        else quoteBlock(index,r.getString(4));
+       }
       }
       ready();
      }catch(Exception|OutOfMemoryError ex){waitMessage();}
@@ -361,7 +394,7 @@ final class ImageExport {
    int l=field.getSelectionStart(),r=field.getSelectionEnd();
    if(l<0||r<0||l==r){a.toast("请先长按选中文字");return;}
    String s=text.substring(Math.min(l,r),Math.max(l,r)).trim();
-   if(s.isEmpty()||s.length()>1500){a.toast("请选择 1 至 1500 个字符");return;}
+   if(s.isEmpty()||s.length()>10000){a.toast("请选择 1 至 10000 个字符");return;}
    clipped=s;d.dismiss();refresh(false);
   });
  }
@@ -410,7 +443,14 @@ final class ImageExport {
   boolean wide=a.getResources().getConfiguration().orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE;
   LinearLayout b=x.col(),top=x.row();b.setBackgroundColor(a.WHITE);x.pad(b,16,wide?4:10);
   x.add(top,x.act("取消",14,a.GRAY,x::dismiss),56,48);
-  x.add(top,a.txt("分享图片",17,a.BLACK,true),0,48);a.spaceHorizontal(top,56);x.put(b,top);
+  x.add(top,a.txt("分享图片",17,a.BLACK,true),0,48);split=x.act("分图",13,a.RED,()->{
+   if(plan==null||busy)return;
+   new AlertDialog.Builder(a).setTitle("导出方式")
+    .setSingleChoiceItems(new String[]{"单张长图","分成 "+(breaks.length-1)+" 张"},separate?1:0,(d,i)->{
+     separate=i==1;updateSplit();d.dismiss();
+    }).show();
+  });
+  split.setVisibility(View.INVISIBLE);x.add(top,split,56,48);x.put(b,top);
   LinearLayout body=wide?x.row():x.col();x.add(b,body,MATCH_PARENT,0);
   LinearLayout preview=x.col();preview.setGravity(Gravity.CENTER_HORIZONTAL);preview.setBackground(a.bg(a.dark?a.BG:0xfff4f2fa,18));
   x.add(body,preview,wide?0:MATCH_PARENT,wide?MATCH_PARENT:0);
@@ -422,6 +462,7 @@ final class ImageExport {
   modes.getLayoutParams().width=WRAP_CONTENT;
   scroll=new ScrollView(a);scroll.setFillViewport(true);scroll.setOnTouchListener(swipe);
   image=new ImageView(a);image.setAdjustViewBounds(true);image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+  scroll.setOnScrollChangeListener((v,l,t,ol,ot)->{if(image.getDrawable() instanceof StripPreview)image.invalidate();});
   LinearLayout stage=x.col();stage.setGravity(Gravity.CENTER);x.pad(stage,12,10);
   x.put(stage,image);scroll.addView(stage,new ScrollView.LayoutParams(MATCH_PARENT,WRAP_CONTENT));
   x.add(preview,scroll,MATCH_PARENT,0);
@@ -471,16 +512,31 @@ final class ImageExport {
   send.setBackground(a.bg(a.RED,18));a.add(actions,send,0,48,3);x.put(panel,actions);
   Dialog d=x.dialog=new Dialog(a);d.requestWindowFeature(Window.FEATURE_NO_TITLE);
   d.setContentView(b);Window w=d.getWindow();w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
-  w.setGravity(Gravity.BOTTOM);d.setOnDismissListener(ignored->{if(x.dialog==d)x.dialog=null;image.removeCallbacks(render);restoreRules();});
+  w.setGravity(Gravity.BOTTOM);d.setOnDismissListener(ignored->{if(x.dialog==d)x.dialog=null;closed=true;plan=null;layouts.evictAll();image.removeCallbacks(render);image.setImageDrawable(null);previewImage=null;releaseScratch();restoreRules();});
   d.show();w.setLayout(MATCH_PARENT,MATCH_PARENT);prepareRules(d);refresh(false);
+ }
+ final android.util.LruCache<String,android.text.StaticLayout> layouts=new android.util.LruCache<>(64);
+ ExportPlan plan;
+ TextView split;
+ boolean separate,closed;
+ int[] breaks;
+ void updateSplit(){
+  split.setVisibility(breaks.length>2?View.VISIBLE:View.INVISIBLE);
+  split.setText(separate?"分 "+(breaks.length-1)+" 张":"单张 ▾");
+  split.setContentDescription(separate?"已选分图，点击改为单张":"已选单张，点击分成 "+(breaks.length-1)+" 张");
+  split.setSelected(separate);
  }
  boolean toEnd;
  final Runnable render=()->{
-  previewImage=null;
+  if(closed)return;
+  previewImage=null;plan=null;split.setVisibility(View.INVISIBLE);
   if(measuring){hint.setText("正在对齐原文…");return;}
   try{
-   Bitmap b=output(true);
-   previewImage=b;image.setImageBitmap(b);
+   ExportPlan ready=plan=new ExportPlan(this);
+   breaks=ready.pages();updateSplit();
+   if(ready.previewHeight<=1536){
+    previewImage=ready.bitmap(true);image.setImageBitmap(previewImage);
+   }else image.setImageDrawable(new StripPreview(this,ready));
    String count="已选 "+(last-first+1)+" 段";if(direct){
     count=clipped==null?"已选 "+(pieceEnd-piece+1)+" / "+pieces.size()+" 句":"自由选字";
     if(!styling&&pieceEnd-piece+1<pieces.size())count+="  ·  上下拖动卡片换文";
@@ -488,21 +544,16 @@ final class ImageExport {
    hint.setText(count);
    final String status=count;
    scroll.post(()->{
-    if(previewImage!=b)return;
+    if(plan!=ready)return;
     scroll.scrollTo(0,toEnd?image.getHeight():0);
     if(scroll.canScrollVertically(1)||scroll.canScrollVertically(-1))hint.setText((direct&&!styling?"已选 "+(pieceEnd-piece+1)+" 句":status)+(direct&&!styling?"  ·  点卡片样式查看长图":"  ·  上下滑动预览长图"));
    });
   }catch(RuntimeException|OutOfMemoryError problem){
-   image.setImageDrawable(null);hint.setText(!original&&!showTitle&&first==0&&last==0&&title.equals(lines.get(0))?"仅选中标题，请扩展选区或打开原文标题":"选区过长或无法渲染，请缩小范围");
+   plan=null;split.setVisibility(View.INVISIBLE);image.setImageDrawable(null);hint.setText(!original&&!showTitle&&first==0&&last==0&&title.equals(lines.get(0))?"仅选中标题，请扩展选区或打开原文标题":"选区过长或无法渲染，请缩小范围");
   }
  };
- Bitmap output(boolean small){
-  if(!original)return new ShareCard(this).render(small);
-  int width=Math.min(1080,sourceWidth()),height=ends.get(last)-tops.get(first);
-  int outHeight=(int)Math.ceil(height*((double)width/sourceWidth()))+2*Math.max(1,width/24);
-  if(outHeight>8192||(long)(width+2*Math.max(1,width/24))*outHeight>8500000)throw new IllegalArgumentException();
-  return crop(tops.get(first),ends.get(last),a.readerPaper,small?540:1080);
- }
+ // Reference renderer used for pixel comparisons. Production exports use strips.
+ Bitmap output(boolean small){return new ExportPlan(this).bitmap(small);}
  void refresh(boolean end){
   toEnd=end;range.invalidate();
   previous.setEnabled(piece>0);previous.setAlpha(piece>0?1f:.38f);
@@ -519,12 +570,12 @@ final class ImageExport {
   dateButton.setText(dateNames[dateMode]);
   panel(styling);
   state(heading,showTitle);state(logo,showLogo);state(author,signed);state(qr,code!=null);state(dateButton,true);state(theme,true);
-  image.removeCallbacks(render);previewImage=null;image.postOnAnimation(render);
+  image.removeCallbacks(render);previewImage=null;plan=null;image.postOnAnimation(render);
  }
  void finish(boolean save){
   if(busy)return;
-  if(previewImage==null){a.toast("请先确认图片预览");return;}
-  try{publish(output(false),save);}catch(RuntimeException|OutOfMemoryError ex){a.toast("请缩小范围后重试");}
+  if(plan==null||closed){a.toast("请先确认图片预览");return;}
+  publish(plan,save,separate?breaks:new int[]{0,plan.height});
  }
  final class Range extends View {
   final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -560,19 +611,6 @@ final class ImageExport {
    return true;
   }
  }
- Bitmap crop(int top,int bottom,int paper,int limit){
-  int w=sourceWidth(),h=bottom-top;
-  if(w<=0||h<=0||top<0||bottom>sourceHeight())throw new IllegalArgumentException();
-  int width=Math.min(w,limit),pad=Math.max(1,width/24);
-  float scale=(float)width/w;
-  int height=(int)Math.ceil(h*scale);
-  if(height>8192-2*pad||(long)(width+2*pad)*(height+2*pad)>8500000)throw new IllegalArgumentException();
-  Bitmap image=Bitmap.createBitmap(width+2*pad,height+2*pad,Bitmap.Config.ARGB_8888);
-  Canvas canvas=new Canvas(image);canvas.drawColor(paper);
-  canvas.translate(pad,pad);canvas.scale(scale,scale);
-  canvas.clipRect(0,0,w,h);drawSection(canvas,top,bottom,paper);
-  return image;
- }
  static void encode(Bitmap b,OutputStream out)throws IOException{
   if(out==null||!b.compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException();
  }
@@ -580,21 +618,62 @@ final class ImageExport {
   Intent i=new Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
   i.setClipData(ClipData.newRawUri("kukuO",uri));return i;
  }
- void publish(Bitmap image,boolean save){
-  if(busy)return;
+ static Intent send(ArrayList<Uri> files){
+  if(files.size()==1)return send(files.get(0));
+  Intent i=new Intent(Intent.ACTION_SEND_MULTIPLE).setType("image/png")
+   .putParcelableArrayListExtra(Intent.EXTRA_STREAM,files).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+  ClipData clip=ClipData.newRawUri("kukuO",files.get(0));
+  for(int j=1;j<files.size();j++)clip.addItem(new ClipData.Item(files.get(j)));
+  i.setClipData(clip);return i;
+ }
+ boolean current(ExportPlan job){
+  return !closed&&x.dialog!=null&&x.dialog.isShowing()&&plan==job&&owner==a.root&&!a.isDestroyed()&&!a.isFinishing();
+ }
+ // The worker owns one strip. Only the UI thread may sample a live WebView.
+ void strip(ExportPlan job,Bitmap pixels,int y,int rows)throws IOException{
+  FutureTask<Boolean> frame=new FutureTask<>(()->{
+   if(!current(job))return false;
+   job.draw(pixels,false,y,rows);return true;
+  });
+  a.runOnUiThread(frame);
+  try{if(!frame.get())throw new IOException("Selection changed");}
+  catch(ExecutionException ex){throw new IOException(ex.getCause());}
+  catch(InterruptedException ex){
+   // Never let the worker recycle a strip while the UI is still drawing into it.
+   while(!frame.isDone())try{frame.get();}catch(InterruptedException|ExecutionException ignored){}
+   Thread.currentThread().interrupt();throw new IOException(ex);
+  }
+ }
+ void publish(ExportPlan job,boolean save,int[] pages){
   busy=true;Dialog active=x.dialog;
-  a.io.execute(()->{
+  String status=hint.getText().toString();hint.setText("正在生成图片…");
+  String name="kukuO-"+System.currentTimeMillis();
+  new Thread(()->{
+   ArrayList<Uri> files=new ArrayList<>();
+   int written=0;
    try{
-    if(save)GallerySave.save(a,image);
-    Uri uri=save?null:SharedImages.create(a,image);
+    for(int i=1;i<pages.length;i++){
+     int start=pages[i-1],height=pages[i]-start;
+     StripPng.Writer writer=out->StripPng.write(out,job.width,height,(b,y,h)->strip(job,b,start+y,h));
+     if(save)GallerySave.save(a,writer,name+(pages.length>2?"-"+i:""));
+     else files.add(SharedImages.create(a,writer));
+     written++;
+    }
     a.runOnUiThread(()->{
-     busy=false;if(a.isDestroyed()||a.isFinishing())return;
+     busy=false;if(!current(job)||active!=x.dialog||!active.isShowing())return;
+     hint.setText(status);
      if(save){a.toast("已保存到相册");return;}
-     if(a.root!=owner||active!=x.dialog||!active.isShowing())return;
-     try{a.startActivity(Intent.createChooser(send(uri),"分享图片"));}
+     try{a.startActivity(Intent.createChooser(send(files),"分享图片"));}
      catch(RuntimeException e){a.toast("无法打开系统分享");}
     });
-   }catch(Exception|OutOfMemoryError e){a.runOnUiThread(()->{busy=false;a.toast("图片导出失败，请检查可用空间");});}
-  });
+   }catch(Exception|OutOfMemoryError ex){
+    int count=written;
+    a.runOnUiThread(()->{
+     busy=false;if(closed)return;
+     if(current(job)){hint.setText(status);a.toast(save&&count>0?"已保存 "+count+" 张，其余图片生成失败":"图片导出失败，请缩小范围或检查可用空间");}
+     else if(save&&count>0)a.toast("已保存 "+count+" 张，其余已取消");
+    });
+   }
+  },"kukuO-PNG").start();
  }
 }

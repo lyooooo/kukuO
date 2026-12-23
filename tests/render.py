@@ -292,4 +292,11 @@ timeline
  }""",[enc('![[road.jpg]]'),opts,base64.b64encode(Path("assets/cover/road.jpg").read_bytes()).decode()])
  print('PASS: attachment arriving before theme')
  print('PASS: single inline photo, adjacent gallery, independent later image, title, caption order and paging')
+ p.evaluate("args=>displayNote(...args)",[enc("3. **清单**\n   - [x] 已完成\n   - [ ] 待办\n4. 结尾"),dict(paper='#fff',ink='#302644',panel='#f8f7fc',accent='#7c3aed',font=16,shell=True)])
+ p.wait_for_function("document.querySelector('main').dataset.ready==='true'")
+ before=p.locator('main').inner_html()
+ items=p.evaluate('exportBlocks()')[1][0][4]
+ assert [(i[0],i[1]) for i in items]==[(0,'3.'),(1,'☑'),(1,'☐'),(0,'4.')],items
+ assert '<strong>' in items[0][2] and p.locator('main').inner_html()==before
+ print('PASS: ordered list start, nested tasks and bold export without changing reader')
  b.close()

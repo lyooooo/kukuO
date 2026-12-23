@@ -7,7 +7,7 @@ import android.provider.OpenableColumns;
 import java.io.*;
 import java.util.UUID;
 
-// Only one temporary PNG per explicit share. Never expose a filesystem path.
+// A separate temporary PNG for each explicitly shared page. Never expose a filesystem path.
 public final class SharedImages extends ContentProvider {
  static final String AUTH="app.weizhuang.biji.share";
  static final long LIFE=24*60*60*1000L;
@@ -17,10 +17,16 @@ public final class SharedImages extends ContentProvider {
   if(files!=null)for(File f:files)if(System.currentTimeMillis()-f.lastModified()>LIFE)f.delete();
  }
  static Uri create(Context c,android.graphics.Bitmap png)throws IOException{
+  return create(c,out->ImageExport.encode(png,out));
+ }
+ static Uri create(Context c,StripPng.Writer writer)throws IOException{
   File dir=folder(c);dir.mkdirs();prune(c);
   File file=new File(dir,UUID.randomUUID()+".png");
-  try(OutputStream out=new FileOutputStream(file)){ImageExport.encode(png,out);}
-  catch(IOException ex){file.delete();throw ex;}
+  boolean done=false;
+  try{
+   try(OutputStream out=new FileOutputStream(file)){writer.write(out);}
+   done=true;
+  }finally{if(!done)file.delete();}
   return Uri.parse("content://"+AUTH+"/"+file.getName());
  }
  File lookup(Uri u){

@@ -243,6 +243,127 @@ public class AndroidTest {
    assertTrue(art.lines.stream().noneMatch(s->s.length()<4||s.contains("）（")||s.startsWith("油")||s.startsWith("）")));
   }
  }
+ // Skia changes edge coverage slightly when clipping paths or resampling a translated bitmap.
+ // Compare every row to the single-canvas reference, including strip boundaries.
+ void comparePixels(Bitmap reference,Bitmap actual,int maxError){
+  assertEquals(reference.getWidth(),actual.getWidth());assertEquals(reference.getHeight(),actual.getHeight());
+  int w=actual.getWidth();int[] a=new int[w],b=new int[w];long total=0;
+  for(int y=0;y<actual.getHeight();y++){
+   reference.getPixels(a,0,w,0,y,w,1);actual.getPixels(b,0,w,0,y,w,1);
+   int row=0;
+   for(int i=0;i<w;i++)if(a[i]!=b[i]){
+    int error=0;for(int j=0;j<32;j+=8)error=Math.max(error,Math.abs(((a[i]>>>j)&255)-((b[i]>>>j)&255)));
+    if(error>maxError)fail("Pixel mismatch "+i+","+y+" error "+error);
+    row+=error;
+   }
+   assertTrue("Displaced row "+y,row<w*3);total+=row;
+  }
+  assertTrue(total*10L<(long)w*actual.getHeight());
+ }
+ void choosePages(ImageExport e){
+  e.split.performClick();
+  android.widget.ListView options=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().getListView();
+  options.performItemClick(null,1,1);assertTrue(e.separate);
+ }
+ @Test public void shareFlow24()throws Exception{
+  Main a=Robolectric.buildActivity(Main.class).setup().get();a.key="flow";
+  ImageExport e=new ImageExport(a);e.original=true;
+  e.source=new Picture();Canvas src=e.source.beginRecording(320,9000);src.drawColor(Color.BLUE);e.source.endRecording();
+  e.block(0,4200,"第一段",null);e.block(4200,9000,"第二段",null);
+  e.last=1;e.choose();Shadows.shadowOf(Looper.getMainLooper()).idleFor(100,java.util.concurrent.TimeUnit.MILLISECONDS);
+  assertNotNull(e.plan);choosePages(e);e.finish(false);
+  long timeout=System.nanoTime()+15000000000L;
+  while(e.busy&&System.nanoTime()<timeout){Shadows.shadowOf(Looper.getMainLooper()).idle();Thread.sleep(4);}
+  assertFalse(e.busy);
+  android.content.Intent chooser=Shadows.shadowOf(a).getNextStartedActivity();assertNotNull(chooser);
+  android.content.Intent intent=chooser.getParcelableExtra(android.content.Intent.EXTRA_INTENT);
+  assertEquals(android.content.Intent.ACTION_SEND_MULTIPLE,intent.getAction());
+  assertEquals(2,intent.getClipData().getItemCount());
+  assertEquals(0,intent.getFlags()&android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+  int height=0;
+  for(int i=0;i<2;i++){
+   Uri uri=intent.getClipData().getItemAt(i).getUri();
+   Bitmap png=BitmapFactory.decodeFile(new java.io.File(SharedImages.folder(a),uri.getLastPathSegment()).getPath());
+   assertEquals(Color.BLUE,png.getPixel(40,i==0?png.getHeight()-1:0));height+=png.getHeight();png.recycle();
+  }
+  assertEquals(e.plan.height,height);
+  e.finish(false);a.ux.dismiss();idle(a);
+  while(e.busy&&System.nanoTime()<timeout){Shadows.shadowOf(Looper.getMainLooper()).idle();Thread.sleep(4);}
+  assertFalse(e.busy);assertNull(Shadows.shadowOf(a).getNextStartedActivity());
+ }
+ Bitmap streamed(ExportPlan p)throws Exception{
+  java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream();
+  StripPng.write(out,p.width,p.height,(b,y,h)->p.draw(b,false,y,h));
+  byte[] bytes=out.toByteArray();
+  return BitmapFactory.decodeByteArray(bytes,0,bytes.length);
+ }
+ @Test public void exportStrip24()throws Exception{
+  Main a=Robolectric.buildActivity(Main.class).setup().get();a.key="dark";
+  ImageExport e=new ImageExport(a);e.title="散步的尺度";e.date="2026.10.23";
+  e.lines.add("慢下来，街道就有了细节。");e.lines.add(null);e.lines.add(null);
+  e.listBlock(1,new org.json.JSONArray("[[0,'3.','<strong>旅行清单</strong>'],[1,'☑','准备好相机和充电器'],[1,'☐','带上笔记本'],[0,'4.','路上想去的地方']]"));
+  e.quoteBlock(2,"<p>走走停停，记下沿途的故事。</p>");e.last=2;
+  e.code=ShareCard.qr("https://example.org/walk");
+  for(boolean dark:new boolean[]{true,false}){
+   e.night=dark;
+   ExportPlan plan=new ExportPlan(e);Bitmap expected=plan.bitmap(false),actual=streamed(plan);
+   assertEquals(expected.getHeight(),actual.getHeight());
+   assertEquals(dark?ShareCard.NIGHT:ShareCard.PAPER,actual.getPixel(88,plan.card.starts.get(1)+15));
+   save(actual,dark?"/tmp/k24dark.png":"/tmp/k24light.png");
+   comparePixels(expected,actual,40);expected.recycle();actual.recycle();
+  }
+ }
+ @Test public void longExport24()throws Exception{
+  Main a=Robolectric.buildActivity(Main.class).setup().get();a.key="long";
+  ImageExport e=new ImageExport(a);e.title="沿着小路走";e.date="2026.10.23";
+  String para="慢下来，街道就有了细节。修鞋摊旁边的桂花树，窗台上睡觉的猫，还有面包店每天换一次的手写菜单。";
+  for(int i=0;i<69;i++){e.lines.add(para+para);e.labels.add(para);}
+  e.last=e.lines.size()-1;e.choose();e.render.run();
+  android.view.View panel=a.ux.dialog.findViewById(android.R.id.content);
+  capture(panel,390,844,"/tmp/k24long.png");
+  ExportPlan p=e.plan;assertNotNull(p);
+  assertTrue(e.image.getDrawable() instanceof StripPreview);
+  StripPreview preview=(StripPreview)e.image.getDrawable();
+  assertTrue(preview.tiles.size()>0&&preview.tiles.size()<=4);
+  assertTrue(p.height>16000&&p.height<=24000);
+  e.scroll.scrollTo(0,100000);capture(panel,390,844,"/tmp/k24bottom.png");
+  assertTrue(preview.tiles.size()<=4);
+  int[] cuts=p.pages();assertEquals(0,cuts[0]);assertEquals(p.height,cuts[cuts.length-1]);
+  for(int i=1;i<cuts.length;i++){
+   assertTrue(cuts[i]>cuts[i-1]&&cuts[i]-cuts[i-1]<=7850);
+   if(i<cuts.length-1)assertTrue(p.card.cuts.contains(cuts[i]));
+  }
+  final int[] stats=new int[3];
+  long start=System.nanoTime();
+  try(java.io.OutputStream out=new java.io.FileOutputStream("/tmp/k24long-output.png")){
+   StripPng.write(out,p.width,p.height,(b,y,h)->{
+    assertEquals(stats[0],y);stats[0]+=h;stats[1]++;stats[2]=Math.max(stats[2],b.getAllocationByteCount());
+    p.draw(b,false,y,h);
+   });
+  }
+  assertEquals(p.height,stats[0]);assertTrue(stats[2]<=1080*512*4);
+  System.out.println("EXPORT24: height="+p.height+" strips="+stats[1]+" buffer="+stats[2]+" pages="+(cuts.length-1)+" ms="+(System.nanoTime()-start)/1000000);
+  choosePages(e);assertTrue(e.separate);
+  a.ux.dismiss();idle(a);assertNull(e.plan);
+ }
+ @Test public void originalLimit24()throws Exception{
+  Main a=Robolectric.buildActivity(Main.class).setup().get();
+  ImageExport e=new ImageExport(a);e.original=true;
+  Picture source=e.source=new Picture();Canvas c=source.beginRecording(1080,25000);
+  c.drawColor(Color.WHITE);Paint p=new Paint();p.setColor(Color.BLUE);c.drawRect(6,0,13,25000,p);source.endRecording();
+  e.block(0,23910,"长图",null);
+  ExportPlan plan=new ExportPlan(e);assertEquals(24000,plan.height);
+  Bitmap b=Bitmap.createBitmap(plan.width,512,Bitmap.Config.ARGB_8888);
+  for(int y=0;y<plan.height;y+=512){
+   plan.draw(b,false,y,Math.min(512,plan.height-y));
+   assertEquals(y==0?Color.WHITE:Color.BLUE,b.getPixel(54,0));
+  }
+  try(java.io.OutputStream out=new java.io.FileOutputStream("/tmp/k24max.png")){
+   StripPng.write(out,plan.width,plan.height,(strip,y,h)->plan.draw(strip,false,y,h));
+  }
+  e.ends.set(0,23911);try{new ExportPlan(e);fail();}catch(IllegalArgumentException expected){}
+  b.recycle();
+ }
  @Test public void originalQuoteAlignment()throws Exception{
   Main a=Robolectric.buildActivity(Main.class).setup().get();
   Bitmap fixture=BitmapFactory.decodeFile("tests/plain234.png");
@@ -271,6 +392,7 @@ public class AndroidTest {
    e.first=first;
    for(boolean small:new boolean[]{true,false}){
     Bitmap b=e.output(small);
+    if(!small){Bitmap stripes=streamed(new ExportPlan(e));comparePixels(b,stripes,16);stripes.recycle();}
     int w=small?540:1080,pad=w/24;
     double zoom=(double)w/e.pageWidth;
     int x=pad+(int)(6.5*ratio*zoom);
@@ -1469,7 +1591,7 @@ public class AndroidTest {
   Main a=Robolectric.buildActivity(Main.class).setup().get();
   Picture pic=new Picture();Canvas c=pic.beginRecording(240,300);c.drawColor(Color.RED);
   Paint p=new Paint();p.setColor(Color.GREEN);c.drawRect(0,100,240,200,p);pic.endRecording();
-  ImageExport plainCrop=new ImageExport(a);plainCrop.source=pic;Bitmap b=plainCrop.crop(100,200,Color.WHITE,1080);
+  ImageExport plainCrop=new ImageExport(a);plainCrop.source=pic;plainCrop.original=true;a.readerPaper=Color.WHITE;plainCrop.block(100,200,"裁切",null);Bitmap b=plainCrop.output(false);
   assertEquals(120,b.getHeight());assertEquals(Color.WHITE,b.getPixel(110,9));assertEquals(Color.GREEN,b.getPixel(110,50));
   assertEquals(Color.WHITE,b.getPixel(110,110));
   Uri u=SharedImages.create(a,b);
