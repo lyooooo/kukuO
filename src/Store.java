@@ -1,0 +1,795 @@
+package app.weizhuang.biji;
+import android.content.*;
+import android.database.*;
+import android.database.sqlite.*;
+import android.net.Uri;
+import android.provider.DocumentsContract;
+import android.provider.DocumentsContract.Document;
+import java.util.*;
+import java.util.regex.*;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+
+class Store {
+ final String dotsKey;
+ final SharedPreferences settings;
+ boolean dotsEnabled(){return settings.getBoolean("followDots",true);}
+ boolean hasSources(){
+  return DatabaseUtils.longForQuery(db,"SELECT EXISTS(SELECT 1 FROM follow) OR EXISTS(SELECT 1 FROM follow_tag)",null)!=0;
+ }
+ void clearDots(){
+  db.execSQL("DELETE FROM follow_update");
+  settings.edit().putLong(dotsKey,settings.getLong("dotsEpoch",0)).apply();
+ }
+ void readSource(boolean tag,String key){
+  db.execSQL("DELETE FROM follow_update WHERE note IN (SELECT note FROM follow_update WHERE kind=? AND source=?)",new Object[]{tag?1:0,key});
+ }
+ void clearDot(boolean tag,String key){
+  db.execSQL("DELETE FROM follow_update WHERE kind=? AND source=?",new Object[]{tag?1:0,key});
+ }
+ boolean hasUpdates(){
+  return dotsEnabled()&&DatabaseUtils.longForQuery(db,"SELECT EXISTS(SELECT 1 FROM follow_update u CROSS JOIN item i ON i.id=u.note WHERE "+VISIBLE+")",null)!=0;
+ }
+ Set<String> updates(){
+  Set<String> keys=new HashSet<>();
+  if(!dotsEnabled())return keys;
+  try(Cursor c=db.rawQuery("SELECT DISTINCT u.kind,u.source FROM follow_update u CROSS JOIN item i ON i.id=u.note WHERE i.hidden=0 AND i.miss<2",null)){
+   while(c.moveToNext())keys.add(c.getInt(0)+c.getString(1));
+  }
+  return keys;
+ }
+ void markUpdates(long id){
+  db.execSQL("DELETE FROM follow_update WHERE note=?",new Object[]{id});
+  db.execSQL("INSERT OR IGNORE INTO follow_update SELECT 0,f.folder,i.id FROM item i JOIN follow f ON "+FOLLOW_MATCH+" WHERE i.id=?",new Object[]{id});
+  db.execSQL("INSERT OR IGNORE INTO follow_update SELECT 1,tag,note FROM note_tag WHERE note=? AND tag IN (SELECT tag FROM follow_tag)",new Object[]{id});
+ }
+ final Uri tree;
+ final ContentResolver cr;
+ final SQLiteDatabase db;
+ volatile boolean stopped,paused,unknownImageStamp;
+ volatile long last,notesRevision,imageRevision;
+ static final Pattern IMAGE_EXT=Pattern.compile(".+\\.(png|jpe?g|gif|webp|bmp|heic)");
+ static boolean unchanged(SQLiteStatement stmt,String doc,long mt,long bytes,String path){
+  stmt.bindString(1,doc);stmt.bindLong(2,mt);stmt.bindLong(3,bytes);stmt.bindString(4,path);
+  return stmt.simpleQueryForLong()!=0;
+ }
+ final String name;
+ volatile Vault vault;
+ volatile Set<String> excluded=new HashSet<>();
+ static final String BOOKS="id IN (SELECT i.id FROM bookmark b JOIN item i ON i.path=b.path WHERE b.dir=0 UNION ALL SELECT i.id FROM bookmark b CROSS JOIN item i WHERE b.dir=1 AND i.path>=b.path||'/' AND i.path<b.path||'0')";
+ long configTime;
+ void config(){config(false);}
+ synchronized void config(boolean force){
+  if(!force&&vault!=null&&android.os.SystemClock.elapsedRealtime()-configTime<1200)return;
+  Vault v=new Vault(this);v.refresh(force);vault=v;configTime=android.os.SystemClock.elapsedRealtime();
+ }
+ // Directory metadata is separate from the feed. A tree can be excluded before
+ // its first scan and still supply attachments without reading any Markdown.
+ static class Counts {
+  int notes,pictures;
+  Counts(int n,int p){notes=n;pictures=p;}
+ }
+ Map<String,Counts> directoryCounts(){
+  Map<String,Counts> counts=new TreeMap<>();
+  try(Cursor c=db.rawQuery("SELECT path,notes,pictures FROM folder_stats",null)){
+   while(c.moveToNext())counts.put(c.getString(0),new Counts(c.getInt(1),c.getInt(2)));
+  }
+  return counts;
+ }
+ Map<String,Counts> choices(){
+  Map<String,Counts> counts=directoryCounts();
+  if(counts.isEmpty()){
+   try(Cursor c=db.rawQuery("SELECT path FROM directory",null)){
+    while(c.moveToNext()){
+     String d=c.getString(0).replaceFirst("/+$","");
+     if(!d.isEmpty())counts.put(d,new Counts(0,0));
+    }
+   }
+  }
+  for(String d:excluded)counts.putIfAbsent(d,new Counts(0,0));
+  return counts;
+ }
+ void publishCounts(Map<String,Counts> current){
+  Map<String,Counts> old=directoryCounts();
+  db.beginTransactionNonExclusive();
+  try{
+   for(Map.Entry<String,Counts> entry:current.entrySet()){
+    String path=entry.getKey();Counts now=entry.getValue(),before=old.remove(path);
+    if(before==null||before.notes!=now.notes||before.pictures!=now.pictures)
+     db.execSQL("INSERT OR REPLACE INTO folder_stats VALUES(?,?,?)",new Object[]{path,now.notes,now.pictures});
+   }
+   for(String path:old.keySet())db.execSQL("DELETE FROM folder_stats WHERE path=?",new Object[]{path});
+   db.execSQL("DELETE FROM directory");
+   db.setTransactionSuccessful();
+  }finally{db.endTransaction();}
+ }
+ void exclude(Set<String> dirs){
+  synchronized(lock){
+   db.beginTransactionNonExclusive();
+   try{
+    db.execSQL("DELETE FROM excluded");
+    for(String d:dirs)db.execSQL("INSERT INTO excluded VALUES(?)",new Object[]{d});
+    db.execSQL("UPDATE item SET hidden=0 WHERE hidden=1");
+    for(String d:dirs)db.execSQL("UPDATE item SET hidden=1 WHERE path>=? AND path<?",new Object[]{d+"/",d+"0"});
+    db.execSQL("DELETE FROM meta");db.setTransactionSuccessful();
+   }finally{db.endTransaction();}
+   last=0;excluded=new HashSet<>(dirs);notesRevision++;
+  }
+ }
+ Store(Context c,Uri t,String key){
+  topicKey=key+"topicSources";dotsKey=key+"dotsEpoch";settings=c.getSharedPreferences("private",0);tree=t; cr=c.getContentResolver();
+  String id=DocumentsContract.getTreeDocumentId(t);
+  String title=id.substring(Math.max(id.lastIndexOf('/'),id.lastIndexOf(':'))+1);
+  try(Cursor x=cr.query(uri(id),new String[]{Document.COLUMN_DISPLAY_NAME},null,null,null)){
+   if(x!=null&&x.moveToFirst()&&x.getString(0)!=null)title=x.getString(0);
+  }catch(Exception ignored){}
+  name=title;
+  db=SQLiteDatabase.openOrCreateDatabase(new File(c.getNoBackupFilesDir(),key+".db"),null);
+  db.enableWriteAheadLogging();
+  db.execSQL("CREATE TABLE IF NOT EXISTS item(id INTEGER PRIMARY KEY,doc TEXT UNIQUE,path TEXT,folder TEXT,title TEXT,summary TEXT,cover TEXT,mtime INTEGER,bytes INTEGER,miss INTEGER DEFAULT 0,liked INTEGER DEFAULT 0,saved INTEGER DEFAULT 0,comment TEXT DEFAULT '',review INTEGER DEFAULT 0)");
+  db.execSQL("CREATE INDEX IF NOT EXISTS channel ON item(folder,id)");
+  db.execSQL("CREATE INDEX IF NOT EXISTS recent ON item(mtime DESC,id DESC)");
+  db.execSQL("CREATE INDEX IF NOT EXISTS review ON item(review,id)");
+  db.execSQL("CREATE INDEX IF NOT EXISTS saved ON item(saved DESC,id DESC) WHERE saved>0");
+  db.execSQL("CREATE INDEX IF NOT EXISTS location ON item(path)");
+  db.execSQL("CREATE INDEX IF NOT EXISTS title ON item(title)");
+  db.execSQL("CREATE TABLE IF NOT EXISTS image(doc TEXT PRIMARY KEY,path TEXT,base TEXT,mtime INTEGER,bytes INTEGER,miss INTEGER DEFAULT 0)");
+  db.execSQL("CREATE INDEX IF NOT EXISTS image_path ON image(path)");
+  db.execSQL("CREATE INDEX IF NOT EXISTS image_name ON image(base)");
+  db.execSQL("CREATE TABLE IF NOT EXISTS note_cover(note INTEGER PRIMARY KEY,style TEXT NOT NULL,excerpt TEXT NOT NULL,seed INTEGER NOT NULL)");
+  db.execSQL("CREATE TABLE IF NOT EXISTS follow_update(kind INTEGER,source TEXT,note INTEGER,PRIMARY KEY(kind,source,note)) WITHOUT ROWID");
+  db.execSQL("CREATE INDEX IF NOT EXISTS update_note ON follow_update(note)");
+  long epoch=settings.getLong("dotsEpoch",0);
+  if(!dotsEnabled()||epoch!=settings.getLong(key+"dotsEpoch",0)){
+   clearDots();
+  }
+  db.execSQL("CREATE TABLE IF NOT EXISTS follow_tag(tag TEXT PRIMARY KEY)");
+  db.execSQL("CREATE TABLE IF NOT EXISTS follow(folder TEXT PRIMARY KEY)");
+  db.execSQL("CREATE TABLE IF NOT EXISTS appearance_cache(id INTEGER PRIMARY KEY,stamp TEXT,profile TEXT,saved INTEGER)");
+  db.execSQL("CREATE TABLE IF NOT EXISTS meta(last INTEGER)");
+  db.execSQL("CREATE TABLE IF NOT EXISTS bookmark(path TEXT,dir INTEGER,PRIMARY KEY(path,dir))");
+  db.execSQL("CREATE TABLE IF NOT EXISTS excluded(path TEXT PRIMARY KEY)");
+  db.execSQL("CREATE TABLE IF NOT EXISTS directory(path TEXT PRIMARY KEY)");
+  try(Cursor c1=db.rawQuery("SELECT path FROM excluded",null)){
+   while(c1.moveToNext())excluded.add(c1.getString(0));
+  }
+  synchronized(lock){
+   if(db.getVersion()<2){
+    db.beginTransactionNonExclusive();
+    try{
+     db.execSQL("ALTER TABLE item ADD COLUMN samples TEXT");
+     db.execSQL("ALTER TABLE item ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0");
+     db.execSQL("ALTER TABLE image ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0");
+     db.execSQL("DELETE FROM meta");db.setVersion(2);db.setTransactionSuccessful();
+    }finally{db.endTransaction();}
+   }
+  }
+  db.execSQL("CREATE TABLE IF NOT EXISTS note_tag(tag TEXT,note INTEGER,PRIMARY KEY(tag,note)) WITHOUT ROWID");
+  db.execSQL("CREATE INDEX IF NOT EXISTS note_tags ON note_tag(note)");
+  synchronized(lock){
+   if(db.getVersion()<3){
+    db.beginTransactionNonExclusive();
+    try{
+     db.execSQL("ALTER TABLE item ADD COLUMN tagged INTEGER DEFAULT 0");
+     db.execSQL("DELETE FROM meta");db.setVersion(3);db.setTransactionSuccessful();
+    }finally{db.endTransaction();}
+   }
+  }
+  synchronized(lock){
+   if(db.getVersion()<4){
+    db.beginTransactionNonExclusive();
+    try{db.execSQL("DELETE FROM meta");db.setVersion(4);db.setTransactionSuccessful();}
+    finally{db.endTransaction();}
+   }
+  }
+  db.execSQL("CREATE TABLE IF NOT EXISTS folder_stats(path TEXT PRIMARY KEY,notes INTEGER,pictures INTEGER) WITHOUT ROWID");
+  synchronized(lock){
+   if(db.getVersion()<5){
+    db.beginTransactionNonExclusive();
+    try{
+     db.execSQL("UPDATE image SET hidden=0 WHERE hidden<>0");
+     db.execSQL("DELETE FROM meta");db.setVersion(5);db.setTransactionSuccessful();
+    }finally{db.endTransaction();}
+   }
+  }
+  synchronized(lock){
+   db.beginTransactionNonExclusive();
+   try{
+    db.execSQL("CREATE TABLE IF NOT EXISTS annotation(cid INTEGER PRIMARY KEY AUTOINCREMENT,note INTEGER NOT NULL,body TEXT NOT NULL,created INTEGER NOT NULL,edited INTEGER DEFAULT 0)");
+    db.execSQL("CREATE INDEX IF NOT EXISTS annotation_note ON annotation(note,cid)");
+    if(db.getVersion()<6){
+     db.execSQL("INSERT INTO annotation(note,body,created) SELECT id,comment,0 FROM item WHERE trim(comment)<>'' ORDER BY review,id");
+     db.execSQL("UPDATE item SET comment='' WHERE comment<>''");
+     db.setVersion(6);
+    }
+    db.setTransactionSuccessful();
+   }finally{db.endTransaction();}
+  }
+  db.execSQL("CREATE INDEX IF NOT EXISTS follow_recent ON item((CASE WHEN instr(path,'/')=0 THEN '/' ELSE folder END),mtime DESC,id DESC)");
+  if(db.getVersion()==6){
+   db.beginTransaction();
+   try{
+    db.execSQL("INSERT OR IGNORE INTO follow SELECT '/' FROM follow WHERE folder=? AND EXISTS(SELECT 1 FROM item WHERE folder=? AND instr(path,'/')=0)",new Object[]{name,name});
+    db.execSQL("DELETE FROM follow WHERE folder=? AND EXISTS(SELECT 1 FROM follow WHERE folder='/') AND NOT EXISTS(SELECT 1 FROM item WHERE folder=? AND instr(path,'/')>0)",new Object[]{name,name});
+    db.setVersion(7);db.setTransactionSuccessful();
+   }finally{db.endTransaction();}
+  }
+  db.execSQL("CREATE TABLE IF NOT EXISTS cover_phrase(note INTEGER,fp INTEGER,PRIMARY KEY(note,fp)) WITHOUT ROWID");
+  db.execSQL("CREATE INDEX IF NOT EXISTS phrase_lookup ON cover_phrase(fp,note)");
+  db.execSQL("CREATE TABLE IF NOT EXISTS phrase_pending(note INTEGER PRIMARY KEY)");
+  if(db.getVersion()<8){
+   db.beginTransaction();
+   try{
+    try(Cursor schema=db.rawQuery("SELECT * FROM note_cover LIMIT 0",null)){
+     if(schema.getColumnIndex("manual")<0){
+      db.execSQL("ALTER TABLE note_cover ADD COLUMN manual INTEGER DEFAULT 0");
+      db.execSQL("ALTER TABLE note_cover ADD COLUMN start_offset INTEGER DEFAULT -1");
+      db.execSQL("ALTER TABLE note_cover ADD COLUMN end_offset INTEGER DEFAULT -1");
+     }
+    }
+    db.execSQL("INSERT OR IGNORE INTO phrase_pending SELECT id FROM item WHERE samples IS NOT NULL");
+    db.setVersion(8);db.setTransactionSuccessful();
+   }finally{db.endTransaction();}
+  }
+  migratePersonal();
+  last=DatabaseUtils.longForQuery(db,"SELECT coalesce(max(last),0) FROM meta",null);
+ }
+ // cid=0 is a note. Annotation IDs are positive and stable across edits.
+ void migratePersonal(){
+  if(db.getVersion()>=9)return;
+  db.beginTransaction();
+  try{
+   db.execSQL("CREATE TABLE IF NOT EXISTS reaction(seq INTEGER PRIMARY KEY AUTOINCREMENT,note INTEGER NOT NULL,cid INTEGER NOT NULL,UNIQUE(note,cid))");
+   db.execSQL("CREATE TABLE IF NOT EXISTS shelf(gid INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE COLLATE NOCASE)");
+   db.execSQL("CREATE TABLE IF NOT EXISTS filing(note INTEGER PRIMARY KEY,gid INTEGER NOT NULL)");
+   db.execSQL("CREATE INDEX IF NOT EXISTS filing_group ON filing(gid)");
+   db.execSQL("INSERT OR IGNORE INTO reaction(note,cid) SELECT id,0 FROM item WHERE liked=1 ORDER BY id DESC");
+   db.execSQL("CREATE TRIGGER IF NOT EXISTS like_new AFTER INSERT ON item WHEN NEW.liked=1 BEGIN INSERT OR IGNORE INTO reaction(note,cid) VALUES(NEW.id,0); END");
+   db.execSQL("CREATE TRIGGER IF NOT EXISTS like_change AFTER UPDATE OF liked ON item WHEN OLD.liked<>NEW.liked BEGIN DELETE FROM reaction WHERE note=NEW.id AND cid=0; INSERT INTO reaction(note,cid) SELECT NEW.id,0 WHERE NEW.liked=1; END");
+   db.execSQL("CREATE TRIGGER IF NOT EXISTS unlike_deleted AFTER DELETE ON annotation BEGIN DELETE FROM reaction WHERE note=OLD.note AND cid=OLD.cid; END");
+   db.execSQL("CREATE TRIGGER IF NOT EXISTS clear_personal AFTER DELETE ON item BEGIN DELETE FROM reaction WHERE note=OLD.id; DELETE FROM filing WHERE note=OLD.id; END");
+   db.execSQL("CREATE TRIGGER IF NOT EXISTS unfile AFTER DELETE ON shelf BEGIN DELETE FROM filing WHERE gid=OLD.gid; END");
+   db.setVersion(9);db.setTransactionSuccessful();
+  }finally{db.endTransaction();}
+ }
+ static class Shelf{
+  final long id;final String name;long count;
+  Shelf(long id,String name){this.id=id;this.name=name;}
+ }
+ // The picker can display names immediately. Count snapshots are immutable once published.
+ volatile List<Shelf> shelfNames;
+ volatile List<Shelf> shelfCounts;
+ volatile long countedRevision=-1;
+ List<Shelf> cachedShelves(){
+  List<Shelf> cached=shelfCounts;
+  return countedRevision==notesRevision?cached:null;
+ }
+ List<Shelf> readShelfNames(){
+  List<Shelf> result=shelfNames;
+  if(result!=null)return result;
+  result=new ArrayList<>();result.add(new Shelf(-1,"全部"));result.add(new Shelf(0,"未分组"));
+  try(Cursor c=db.rawQuery("SELECT gid,name FROM shelf ORDER BY gid",null)){
+   while(c.moveToNext())result.add(new Shelf(c.getLong(0),c.getString(1)));
+  }
+  return shelfNames=Collections.unmodifiableList(result);
+ }
+ List<Shelf> shelves(){
+  long revision=notesRevision;
+  List<Shelf> cached=cachedShelves();if(cached!=null)return cached;
+  Map<Long,Shelf> groups=new LinkedHashMap<>();
+  for(Shelf g:readShelfNames())groups.put(g.id,new Shelf(g.id,g.name));
+  try(Cursor c=db.rawQuery("SELECT coalesce(f.gid,0),count(*) FROM item i LEFT JOIN filing f ON f.note=i.id WHERE i.saved>0 AND "+VISIBLE+" GROUP BY 1",null)){
+   while(c.moveToNext()){
+    long count=c.getLong(1);groups.get(-1L).count+=count;
+    Shelf group=groups.get(c.getLong(0));if(group!=null)group.count=count;
+   }
+  }
+  shelfCounts=Collections.unmodifiableList(new ArrayList<>(groups.values()));
+  countedRevision=revision;return shelfCounts;
+ }
+ long renameGroup(long id,String value){
+  String name=value.trim();
+  if(name.isEmpty()||name.equals("未分组")||name.equals("全部"))throw new IllegalArgumentException();
+  ContentValues values=new ContentValues();values.put("name",name);
+  if(id==0)id=db.insertOrThrow("shelf",null,values);
+  else if(db.update("shelf",values,"gid=?",new String[]{""+id})!=1)throw new IllegalStateException();
+  shelfNames=shelfCounts=null;return id;
+ }
+ void deleteGroup(long id){db.delete("shelf","gid=?",new String[]{""+id});shelfNames=shelfCounts=null;}
+ long groupOf(long id){
+  return DatabaseUtils.longForQuery(db,"SELECT coalesce((SELECT gid FROM filing WHERE note=?),0)",new String[]{""+id});
+ }
+ void fileNote(long note,long group){
+  db.beginTransaction();
+  try{
+   if(group>0&&DatabaseUtils.longForQuery(db,"SELECT count(*) FROM shelf WHERE gid=?",new String[]{""+group})==0)throw new IllegalArgumentException();
+   db.execSQL("UPDATE item SET saved=CASE WHEN ?<0 THEN 0 WHEN saved>0 THEN saved ELSE ? END WHERE id=?",new Object[]{group,System.currentTimeMillis(),note});
+   db.execSQL("DELETE FROM filing WHERE note=?",new Object[]{note});
+   if(group>0)db.execSQL("INSERT INTO filing SELECT id,? FROM item WHERE id=?",new Object[]{group,note});
+   db.setTransactionSuccessful();
+  }finally{db.endTransaction();}
+  shelfCounts=null;
+ }
+ List<Row> savedNotes(long group,int limit){
+  String scope=group<0?"":group==0?" AND id NOT IN (SELECT note FROM filing)":" AND id IN (SELECT note FROM filing WHERE gid="+group+")";
+  List<Row> rows=query("saved>0"+scope+" ORDER BY saved DESC,id DESC LIMIT "+limit);
+  if(group>=0){for(Row r:rows)r.shelf=group;}
+  else if(!rows.isEmpty()){
+   Map<Long,Row> lookup=new HashMap<>();
+   for(Row r:rows){r.shelf=0;lookup.put(r.id,r);}
+   try(Cursor c=db.rawQuery("SELECT note,gid FROM filing WHERE note IN ("+android.text.TextUtils.join(",",lookup.keySet())+")",null)){
+    while(c.moveToNext())lookup.get(c.getLong(0)).shelf=c.getLong(1);
+   }
+  }
+  return rows;
+ }
+ void likeComment(Comment c,boolean on){
+  if(on)db.execSQL("INSERT OR IGNORE INTO reaction(note,cid) SELECT note,cid FROM annotation WHERE note=? AND cid=?",new Object[]{c.row.id,c.id});
+  else db.execSQL("DELETE FROM reaction WHERE note=? AND cid=? AND cid>0",new Object[]{c.row.id,c.id});
+ }
+ List<Comment> likes(int filter,int take){
+  List<Comment> result=new ArrayList<>();
+  String type=filter==1?" AND r.cid=0":filter==2?" AND r.cid>0":"";
+  String sql="SELECT i.*,1,r.cid,a.body,a.created,a.edited FROM reaction r JOIN item i ON i.id=r.note LEFT JOIN annotation a ON a.cid=r.cid AND a.note=i.id WHERE "+VISIBLE+type+" ORDER BY r.seq DESC LIMIT "+take;
+  try(Cursor c=db.rawQuery(sql,null)){while(c.moveToNext())result.add(new Comment(c));}
+  return result;
+ }
+ static final String VISIBLE="i.hidden=0 AND i.miss<2";
+ static final String FROM_COMMENTS=" FROM annotation a JOIN item i ON i.id=a.note WHERE "+VISIBLE;
+ static final String COMMENT_QUERY="SELECT i.*,EXISTS(SELECT 1 FROM reaction r WHERE r.note=a.note AND r.cid=a.cid),a.cid,a.body,a.created,a.edited"+FROM_COMMENTS;
+ static class Comment{
+  boolean liked;final Row row;final long id,created,edited;final String text;
+  Comment(Cursor c){
+   row=new Row(c);int at=c.getColumnCount()-4;liked=c.getInt(at-1)!=0;
+   id=c.getLong(at);text=c.getString(at+1);created=c.getLong(at+2);edited=c.getLong(at+3);
+  }
+ }
+ List<Comment> comments(long note,String q,boolean oldest,int take){return comments(note,q,oldest,take,0,null);}
+ List<Comment> comments(long note,String q,boolean oldest,int take,int offset,android.os.CancellationSignal stop){
+  List<Comment> out=new ArrayList<>();List<String> args=new ArrayList<>();
+  String sql=COMMENT_QUERY;
+  if(note!=0){sql+=" AND a.note=?";args.add(""+note);}
+  if(!q.isEmpty()){sql+=" AND instr(lower(a.body),lower(?))>0";args.add(q);}
+  sql+=" ORDER BY a.cid "+(oldest?"ASC":"DESC")+" LIMIT "+take;
+  try(Cursor c=db.rawQuery(sql+" OFFSET "+offset,args.toArray(new String[0]),stop)){while(c.moveToNext())out.add(new Comment(c));}
+  return out;
+ }
+ long commentCount(long note){
+  return DatabaseUtils.longForQuery(db,"SELECT count(*)"+FROM_COMMENTS+(note==0?"":" AND a.note=?"),note==0?null:new String[]{""+note});
+ }
+ long writeComment(long note,long id,String text){
+  ContentValues v=new ContentValues();v.put("body",text);
+  if(id==0){v.put("created",System.currentTimeMillis());v.put("note",note);return db.insertOrThrow("annotation",null,v);}
+  v.put("edited",System.currentTimeMillis());
+  if(db.update("annotation",v,"cid=? AND note=?",new String[]{""+id,""+note})!=1)throw new IllegalStateException();
+  return id;
+ }
+ void removeComment(Comment c){db.delete("annotation","cid=? AND note=?",new String[]{""+c.id,""+c.row.id});}
+ static final String FOLDER_KEY="(CASE WHEN instr(path,'/')=0 THEN '/' ELSE folder END)";
+ boolean followsTag(String tag){return DatabaseUtils.longForQuery(db,"SELECT count(*) FROM follow_tag WHERE tag=?",new String[]{tag})>0;}
+ void setFollowTag(String tag,boolean on){
+  db.execSQL(on?"INSERT OR IGNORE INTO follow_tag VALUES(?)":"DELETE FROM follow_tag WHERE tag=?",new Object[]{tag});
+  if(!on)clearDot(true,tag);
+ }
+ Map<String,Integer> tagCounts(boolean only){
+  Map<String,Integer> out=new LinkedHashMap<>();
+  String sql="SELECT t.tag,count(*) FROM note_tag t JOIN item i ON i.id=t.note WHERE "+VISIBLE+
+    (only?" AND t.tag IN (SELECT tag FROM follow_tag)":"")+" GROUP BY t.tag ORDER BY 2 DESC,1";
+  try(Cursor c=db.rawQuery(sql,null)){while(c.moveToNext())out.put(c.getString(0),c.getInt(1));}
+  return out;
+ }
+ void setFollow(String key,boolean on){
+  db.execSQL(on?"INSERT OR IGNORE INTO follow VALUES(?)":"DELETE FROM follow WHERE folder=?",new Object[]{key});
+  if(!on)clearDot(false,key);
+ }
+ static final String FOLLOW_MATCH="((f.folder='/' AND instr(i.path,'/')=0) OR (f.folder<>'/' AND i.path>=f.folder||'/' AND i.path<f.folder||'0'))";
+ // Separate the loose-file branch to keep the indexed path range usable.
+ static final String FOLLOW_RANGE=" FROM follow f CROSS JOIN item i WHERE f.folder<>'/' AND i.path>=f.folder||'/' AND i.path<f.folder||'0'";
+ static final String FOLLOW_LOOSE=" FROM follow f CROSS JOIN item i WHERE f.folder='/' AND (CASE WHEN instr(i.path,'/')=0 THEN '/' ELSE i.folder END)='/'";
+ static final String FOLLOWED_IDS="SELECT i.id"+FOLLOW_RANGE+" UNION ALL SELECT i.id"+FOLLOW_LOOSE;
+ static final String DIR_MATCH="(path>=?||'/' AND path<?||'0')";
+ Map<String,Integer> followChoices(){
+  Map<String,Integer> all=folders();
+  int loose=(int)DatabaseUtils.longForQuery(db,"SELECT count(*) FROM item i WHERE "+VISIBLE+" AND instr(path,'/')=0",null);
+  if(loose>0)all.put("/",loose);
+  return all;
+ }
+ Map<String,Integer> follows(){
+  Map<String,Integer> all=new TreeMap<>();
+  String suffix=" AND "+VISIBLE+" GROUP BY f.folder";
+  String sql="SELECT f.folder,count(*)"+FOLLOW_RANGE+suffix+" UNION ALL SELECT f.folder,count(*)"+FOLLOW_LOOSE+suffix;
+  try(Cursor c=db.rawQuery(sql,null)){
+   while(c.moveToNext())all.put(c.getString(0),c.getInt(1));
+  }return all;
+ }
+ Map<String,Integer> directories(boolean followedOnly){
+  Map<String,Integer> result=new LinkedHashMap<>();
+  try(Cursor c=db.rawQuery("SELECT "+FOLDER_KEY+" AS dir,count(*) FROM item i WHERE "+VISIBLE+(followedOnly?" AND "+FOLDER_KEY+" IN (SELECT folder FROM follow)":"")+" GROUP BY dir ORDER BY dir",null)){
+   while(c.moveToNext())result.put(c.getString(0),c.getInt(1));
+  }return result;
+ }
+ long[] totals(){
+  long[] out=new long[5];
+  try(Cursor c=db.rawQuery("SELECT count(*),sum(liked=1),sum(saved>0),sum(review>0) FROM item WHERE hidden=0 AND miss<2",null)){
+   if(c.moveToFirst())for(int i=0;i<4;i++)out[i]=c.getLong(i);
+  }
+  out[1]+=DatabaseUtils.longForQuery(db,"SELECT count(*) FROM reaction r JOIN item i ON i.id=r.note WHERE r.cid>0 AND "+VISIBLE,null);
+  out[4]=DatabaseUtils.longForQuery(db,"SELECT count(*) FROM item WHERE hidden=0 AND miss<2 AND "+BOOKS,null);
+  return out;
+ }
+ static final String QUICK="(instr(lower(title),lower(?))>0 OR instr(lower(summary),lower(?))>0 OR instr(lower(path),lower(?))>0 OR id IN (SELECT note FROM note_tag WHERE tag=?))";
+ List<Row> find(String q,boolean reverse,int limit){return find(q,reverse,limit,0,null);}
+ List<Row> find(String q,boolean reverse,int limit,int offset,android.os.CancellationSignal stop){
+  List<Row> out=new ArrayList<>();
+  String sql="SELECT * FROM item WHERE hidden=0 AND miss<2 AND "+QUICK+" ORDER BY mtime "+(reverse?"ASC":"DESC")+",id LIMIT "+limit+" OFFSET "+offset;
+  try(Cursor c=db.rawQuery(sql,new String[]{q,q,q,q.toLowerCase(Locale.ROOT)},stop)){
+   while(c.moveToNext())out.add(new Row(c));
+  }
+  return out;
+ }
+ Uri uri(String doc){return DocumentsContract.buildDocumentUriUsingTree(tree,doc);}
+ String read(String doc,int limit)throws IOException{return Notes.body(raw(doc,limit));}
+ String raw(String doc,int limit)throws IOException{
+  try(Reader in=new InputStreamReader(cr.openInputStream(uri(doc)),StandardCharsets.UTF_8)){
+   char[] buf=new char[4096];StringBuilder b=new StringBuilder();
+   while(b.length()<limit){
+    int n=in.read(buf,0,Math.min(limit-b.length(),buf.length));
+    if(n<0)break;
+    b.append(buf,0,n);
+   }
+   return b.toString();
+  }
+ }
+ // Positional reads avoid loading entire long notes. Pipes fall back to the preview.
+ String sample(String doc,String preview,long bytes){
+  if(preview.length()>=130000&&bytes>131072){
+   try(InputStream stream=cr.openInputStream(uri(doc))){
+    if(stream instanceof FileInputStream){
+     java.nio.channels.FileChannel f=((FileInputStream)stream).getChannel();
+     if(f.size()==bytes){
+      java.nio.ByteBuffer buf=java.nio.ByteBuffer.allocate(8192);
+      long offset=(long)(rand.nextDouble()*(bytes-buf.capacity()));
+      if(f.read(buf,offset)>0){
+       buf.flip();
+       String part=StandardCharsets.UTF_8.decode(buf).toString().replace("\ufffd","");
+       String found=Notes.excerpts(part,rand);
+       if(!found.isEmpty())return found;
+      }
+     }
+    }
+   }catch(IOException|RuntimeException ignored){}
+  }
+  return Notes.excerpts(preview,rand);
+ }
+ // One indexed read for a page. Do not copy attachment or font bytes into SQLite.
+ void loadCovers(Collection<Row> rows){
+  Map<Long,Row> lookup=new HashMap<>();
+  StringBuilder ids=new StringBuilder();
+  for(Row r:rows)if(r.cover==null){
+   if(ids.length()>0)ids.append(',');
+   ids.append(r.id);lookup.put(r.id,r);
+  }
+  if(ids.length()==0)return;
+  try(Cursor c=db.rawQuery("SELECT note,style,excerpt,seed,manual,start_offset,end_offset FROM note_cover WHERE note IN ("+ids+")",null)){
+   while(c.moveToNext()){
+    Row r=lookup.get(c.getLong(0));r.lockedStyle=c.getString(1);r.excerpt=c.getString(2);r.coverSeed=c.getLong(3);r.manual=c.getInt(4)!=0;r.start=c.getInt(5);r.end=c.getInt(6);
+   }
+  }
+ }
+ void pin(long note,String style,String excerpt,long seed,boolean edit){
+  if(edit)saveCover(note,style,excerpt,seed,true,-1,-1);
+  else db.execSQL("INSERT OR IGNORE INTO note_cover(note,style,excerpt,seed) VALUES(?,?,?,?)",new Object[]{note,style,excerpt,seed});
+ }
+ void saveCover(long note,String style,String excerpt,long seed,boolean manual,int start,int end){
+  db.execSQL("INSERT OR REPLACE INTO note_cover(note,style,excerpt,seed,manual,start_offset,end_offset) VALUES(?,?,?,?,?,?,?)",new Object[]{note,style,excerpt,seed,manual?1:0,start,end});
+ }
+ void indexPhrases(long id,String samples){
+  db.execSQL("DELETE FROM cover_phrase WHERE note=?",new Object[]{id});
+  db.execSQL("DELETE FROM phrase_pending WHERE note=?",new Object[]{id});
+  if(samples==null)return;
+  HashSet<Integer> keys=new HashSet<>();
+  for(String raw:samples.split("\n")){
+   String k=Notes.fingerprint(raw);
+   if(k.length()>=5)keys.add(k.hashCode());
+  }
+  for(int k:keys)db.execSQL("INSERT INTO cover_phrase VALUES(?,?)",new Object[]{id,k});
+ }
+ void backfillPhrases() throws InterruptedException{
+  while(true){
+   check();
+   db.beginTransactionNonExclusive();
+   try{
+    Map<Long,String> batch=new LinkedHashMap<>();
+    try(Cursor c=db.rawQuery("SELECT p.note,i.samples FROM phrase_pending p LEFT JOIN item i ON i.id=p.note LIMIT 64",null)){
+     while(c.moveToNext())batch.put(c.getLong(0),c.getString(1));
+    }
+    if(batch.isEmpty())return;
+    for(Map.Entry<Long,String> e:batch.entrySet())indexPhrases(e.getKey(),e.getValue());
+    db.setTransactionSuccessful();
+   }finally{db.endTransaction();}
+  }
+ }
+ Set<Integer> repeated(Collection<String> keys){
+  Set<Integer> result=new HashSet<>();
+  StringBuilder ids=new StringBuilder();
+  for(String k:keys)if(k.length()>=5){if(ids.length()>0)ids.append(',');ids.append(k.hashCode());}
+  if(ids.length()>0)try(Cursor c=db.rawQuery("SELECT p.fp FROM cover_phrase p JOIN item i ON i.id=p.note WHERE p.fp IN ("+ids+") AND "+VISIBLE+" GROUP BY p.fp HAVING count(*)>=3",null)){
+   while(c.moveToNext())result.add(c.getInt(0));
+  }
+  return result;
+ }
+ static class Row{
+  volatile long shelf=-1;
+  String lockedStyle;
+  boolean manual;int start=-1,end=-1;long coverSeed=-1;long id,mtime,reviewTime,savedTime;String createdDate="",samples,excerpt;String doc,path,folder,title,summary,cover,comment; boolean liked,saved;
+  Row(Cursor c){
+   id=c.getLong(0);doc=c.getString(1);path=c.getString(2);folder=c.getString(3);title=Notes.title(c.getString(4),path);summary=c.getString(5);cover=c.getString(6);mtime=c.getLong(7);liked=c.getInt(10)!=0;saved=c.getLong(11)!=0;comment=c.getString(12);reviewTime=c.getLong(13);samples=c.getString(14);savedTime=c.getLong(11);
+  }
+  String cardTitle(){String name=Notes.title(null,path);return name.equals(title)?title:name+"\n"+title;}
+  String dir(){int i=path.lastIndexOf('/');return i<0?"":path.substring(0,i);}
+ }
+ long count(){return DatabaseUtils.longForQuery(db,"SELECT count(*) FROM item WHERE hidden=0 AND miss<2",null);}
+ List<Row> query(String where,String...args){
+  return page(false,where,args);
+ }
+ List<Row> page(boolean topic,String where,String...args){
+  String sql=topic?"SELECT item.* FROM note_tag t CROSS JOIN item ON item.id=t.note WHERE hidden=0 AND miss<2 AND ":"SELECT * FROM item WHERE hidden=0 AND miss<2 AND ";
+  ArrayList<Row>a=new ArrayList<>();
+  try(Cursor c=db.rawQuery(sql+where,args)){
+   while(c.moveToNext())a.add(new Row(c));
+  }
+  return a;
+ }
+ Map<String,Integer> folders(){
+  Map<String,Integer> result=new TreeMap<>();
+  try(Cursor c=db.rawQuery("SELECT folder,count(*) FROM item WHERE hidden=0 AND miss<2 AND instr(path,'/')>0 GROUP BY folder",null)){
+   while(c.moveToNext()){
+    String d=c.getString(0);int num=c.getInt(1);
+    while(true){
+     result.put(d,result.getOrDefault(d,0)+num);
+     int at=d.lastIndexOf('/');if(at<0)break;d=d.substring(0,at);
+    }
+   }
+  }
+  return result;
+ }
+ static final int TAGS=1,FOLDERS=2,BOTH=TAGS|FOLDERS;
+ final String topicKey;
+ int topicSources(){
+  int flags=settings.getInt(topicKey,TAGS)&BOTH;
+  return flags==0?TAGS:flags;
+ }
+ void setTopicSources(int flags){
+  if(flags<1||flags>BOTH)throw new IllegalArgumentException("Invalid topic sources");
+  settings.edit().putInt(topicKey,flags).apply();
+ }
+ static final int MAX_DEPTH=99;
+ int minDepth(int source){
+  return Math.max(1,Math.min(MAX_DEPTH,settings.getInt(topicKey+"-depth-"+source,1)));
+ }
+ void setDepth(int source,int depth){
+  if((source!=TAGS&&source!=FOLDERS)||depth<1||depth>MAX_DEPTH)throw new IllegalArgumentException();
+  settings.edit().putInt(topicKey+"-depth-"+source,depth).apply();
+ }
+ int topicScope(){return topicSources()|(minDepth(TAGS)<<2)|(minDepth(FOLDERS)<<9);}
+ // Apply after rolling up folders but before ranking. The synthetic root is level one.
+ String depthFilter(){
+  int tag=minDepth(TAGS),folder=minDepth(FOLDERS);
+  if(tag==1&&folder==1)return "";
+  return "(CASE WHEN name='/' THEN 1 ELSE 1+length(name)-length(replace(name,'/','')) END)"+
+   ">=(CASE WHEN dir=1 THEN "+folder+" ELSE "+tag+" END)";
+ }
+ static class Hot {
+  final String tag;final int count;final boolean folder;
+  Hot(String tag,int count,boolean folder){this.tag=tag;this.count=count;this.folder=folder;}
+  String title(){return folder?(tag.equals("/")?"根目录":tag):"# "+tag;}
+ }
+ // Expand distinct directory summaries, not every note. "/" denotes loose vault files.
+ static String ancestors(String direct,String rollup){
+  return "SELECT * FROM (WITH RECURSIVE direct AS ("+direct+"),"+
+   " tree(leaf,parent,tail) AS (SELECT leaf,'',leaf||'/' FROM direct WHERE leaf<>'/'"+
+   " UNION ALL SELECT leaf,parent||substr(tail,1,instr(tail,'/')),substr(tail,instr(tail,'/')+1)"+
+   " FROM tree WHERE tail<>''),"+
+   " paths(leaf,dir) AS (SELECT leaf,substr(parent,1,length(parent)-1) FROM tree WHERE parent<>''"+
+   " UNION ALL SELECT '/','/' FROM direct WHERE leaf='/')"+
+   " SELECT dir,"+rollup+" FROM paths JOIN direct USING(leaf) GROUP BY dir)";
+ }
+ static String hotGroup(boolean folder,boolean timed){
+  String counts=(timed?"sum(CASE WHEN i.mtime>? THEN 1 ELSE 0 END)":"count(*)")+
+   " AS recent,count(*) AS n,max(i.mtime) AS last_edit FROM item i"+
+   (folder?"":" JOIN note_tag t ON t.note=i.id")+" WHERE "+VISIBLE+
+   (timed?" AND i.mtime>? AND i.mtime<=?":"")+" GROUP BY 1";
+  if(!folder)return "SELECT t.tag AS name,0 AS dir,"+counts;
+  return "SELECT dir AS name,1 AS dir,recent,n,last_edit FROM ("+
+   ancestors("SELECT "+FOLDER_KEY+" AS leaf,"+counts,"sum(recent) AS recent,sum(n) AS n,max(last_edit) AS last_edit")+")";
+ }
+ List<Hot> hotTopics(long now,int days){
+  ArrayList<Hot> result=new ArrayList<>();
+  int flags=topicSources();
+  long span=days*86400000L;
+  String groups=hotGroup(flags==FOLDERS,days>0);
+  if(flags==BOTH)groups+=" UNION ALL "+hotGroup(true,days>0);
+  String sql="SELECT name,recent,dir FROM ("+groups+")";
+  String[] args=null;
+  if(days>0){
+   sql+=" WHERE recent>=5 AND recent-(n-recent)>=3 AND 2*recent>=3*(n-recent)";
+   String[] period={Long.toString(now-span),Long.toString(now-2*span),Long.toString(now)};
+   args=period;
+   if(flags==BOTH){args=Arrays.copyOf(period,6);System.arraycopy(period,0,args,3,3);}
+  }
+  String depth=depthFilter();
+  if(!depth.isEmpty())sql+=(days>0?" AND ":" WHERE ")+depth;
+  try(Cursor c=db.rawQuery(sql+" ORDER BY recent DESC,last_edit DESC,name,dir LIMIT 10",args)){
+   while(c.moveToNext())result.add(new Hot(c.getString(0),c.getInt(1),c.getInt(2)==1));
+  }
+  return result;
+ }
+ static class Topic extends Hot {
+  final String source,cover;final int folders;
+  Topic(Cursor c){
+   super(c.getString(0),c.getInt(1),c.getInt(6)==1);
+   folders=c.getInt(2);source=c.getString(3);cover=c.getString(4);
+  }
+ }
+ static final String TOPICS="SELECT t.tag,count(*),count(DISTINCT n.folder),n.path,n.cover,max(n.cover IS NOT NULL),0 FROM note_tag t JOIN item n ON n.id=t.note WHERE n.hidden=0 AND n.miss<2 GROUP BY t.tag";
+ static final String DIR_TOPICS=ancestors(
+  "SELECT "+FOLDER_KEY+" AS leaf,count(*) AS amount,i.path,i.cover,max(i.cover IS NOT NULL) AS has_cover FROM item i WHERE "+VISIBLE+" GROUP BY 1",
+  "sum(amount),1,path,cover,max(has_cover),1");
+ List<Topic> topics(){
+  ArrayList<Topic> all=new ArrayList<>();
+  int flags=topicSources();
+  String sql=flags==TAGS?TOPICS:flags==FOLDERS?DIR_TOPICS:TOPICS+" UNION ALL "+DIR_TOPICS;
+  String depth=depthFilter();
+  if(!depth.isEmpty())sql="WITH ranked(name,n,folders,path,cover,has_cover,dir) AS ("+sql+") SELECT * FROM ranked WHERE "+depth;
+  try(Cursor c=db.rawQuery(sql+" ORDER BY 2 DESC,1,7",null)){while(c.moveToNext())all.add(new Topic(c));}
+  return all;
+ }
+ List<String> tags(long id){
+  ArrayList<String> result=new ArrayList<>();
+  try(Cursor c=db.rawQuery("SELECT tag FROM note_tag WHERE note=? ORDER BY tag",new String[]{Long.toString(id)})){
+   while(c.moveToNext())result.add(c.getString(0));
+  }
+  return result;
+ }
+ boolean followed(String f){return DatabaseUtils.longForQuery(db,"SELECT count(*) FROM follow WHERE folder=?",new String[]{f})>0;}
+ String[] image(String dir,String raw){
+  String p=Uri.decode(raw).replace((char)92,'/');
+  if(p.contains(":"))return null;
+  String rel=Notes.resolve(dir,p);
+  if(rel==null)return null;
+  for(String col:new String[]{"path","path","base"}){
+   if(col.equals("base")&&p.contains("/"))break;
+   try(Cursor c=db.rawQuery("SELECT doc,mtime,bytes FROM image WHERE miss<2 AND "+col+"=? LIMIT 2",new String[]{col.equals("base")?p.substring(p.lastIndexOf('/')+1):rel})){
+    if(c.getCount()==1&&c.moveToFirst())return new String[]{c.getString(0),c.getString(1)+":"+c.getString(2)};
+   }
+   rel=Notes.resolve("",p);if(rel==null)break;
+  }
+  return null;
+ }
+ void check()throws InterruptedException{
+  while(paused&&!stopped)Thread.sleep(150);
+  if(stopped||Thread.currentThread().isInterrupted())throw new InterruptedException();
+ }
+ final Random rand=new Random();
+ static final Object lock=new Object();
+ void scan(boolean deep,Runnable first)throws Exception{
+  synchronized(lock){check();config();inventory(deep,first);backfillPhrases();}
+ }
+ void inventory(boolean deep,Runnable first)throws Exception{
+  android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+  ArrayDeque<String[]> q=new ArrayDeque<>();
+  q.add(new String[]{DocumentsContract.getTreeDocumentId(tree),"",""});
+  Map<String,Counts> totals=new TreeMap<>();
+  HashSet<String> dirs=new HashSet<>();
+  String[] projection={Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE,Document.COLUMN_LAST_MODIFIED,Document.COLUMN_SIZE};
+  int changed=0,errors=0;boolean notified=false;unknownImageStamp=deep;
+  // Disk-backed scratch inventory. All statements use short transactions, no open transaction during SAF reads.
+  boolean verifyMissing=System.currentTimeMillis()-last>=900000;
+  if(verifyMissing){
+   db.execSQL("CREATE TABLE IF NOT EXISTS seen(doc TEXT PRIMARY KEY) WITHOUT ROWID");
+   db.execSQL("DELETE FROM seen");
+  }
+  ArrayList<ContentValues> notes=new ArrayList<>(),pics=new ArrayList<>();
+  ArrayList<String> seen=new ArrayList<>();
+  String match=" WHERE doc=? AND mtime=? AND bytes=? AND path=? AND miss=0 AND hidden=0";
+  try(SQLiteStatement noteCheck=db.compileStatement("SELECT EXISTS(SELECT 1 FROM item"+match+" AND tagged=2)");
+      SQLiteStatement photoCheck=db.compileStatement("SELECT EXISTS(SELECT 1 FROM image"+match+")")){
+  while(!q.isEmpty()){
+   check();
+   String[] d=q.remove();
+   if(!dirs.add(d[0]))continue;
+   boolean skipNotes=!d[2].isEmpty();
+   Counts counts=new Counts(0,0);
+   if(!d[1].isEmpty())totals.put(d[1].substring(0,d[1].length()-1),counts);
+   try(Cursor c=cr.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree,d[0]),projection,null,null,null)){
+    if(c==null||c.getExtras().getBoolean(DocumentsContract.EXTRA_LOADING)||c.getExtras().containsKey(DocumentsContract.EXTRA_ERROR))throw new IOException();
+    while(c.moveToNext()){
+     check();
+     String doc=c.getString(0),n=c.getString(1);
+     if(n==null||doc==null){errors++;continue;}
+     if(n.startsWith(".")||n.contains("/"))continue;
+     String path=d[1]+n;
+     if(Document.MIME_TYPE_DIR.equals(c.getString(2))){q.add(new String[]{doc,path+"/",skipNotes||excluded.contains(path)?"skip":""});continue;}
+     String lower=n.toLowerCase(Locale.ROOT);boolean md=lower.endsWith(".md");
+     if(!md&&!IMAGE_EXT.matcher(lower).matches())continue;
+     if(md)counts.notes++;else counts.pictures++;
+     if(md&&skipNotes){
+      // Some providers preserve document IDs across moves into hidden folders.
+      try(Cursor old=db.rawQuery("SELECT path FROM item WHERE doc=? AND hidden=0",new String[]{doc})){
+       if(old.moveToFirst()){db.execSQL("UPDATE item SET hidden=1,path=?,folder=?,tagged=0 WHERE doc=?",new Object[]{path,d[1].substring(0,d[1].length()-1),doc});notesRevision++;}
+      }
+      continue;
+     }
+     long mt=c.getLong(3),sz=c.isNull(4)?-1:c.getLong(4);
+     if(verifyMissing)seen.add(doc);
+     boolean same=!deep&&mt>0&&sz>=0&&unchanged(md?noteCheck:photoCheck,doc,mt,sz,path);
+     if(!same){
+      ContentValues v=new ContentValues();
+      v.put("doc",doc);v.put("path",path);v.put("mtime",mt);v.put("bytes",sz);v.put("miss",0);v.put("hidden",0);
+      if(md){
+       String s;
+       try{String full=raw(doc,131072);s=Notes.body(full);
+        v.put("tagged",2);v.put("_tags",String.join("\n",Notes.tags(full)));
+       }catch(Exception e){errors++;continue;}
+       v.put("samples",sample(doc,s,sz));
+       Matcher h=Notes.HEAD.matcher(s);
+       String title=h.find()?h.group(1).trim():n.substring(0,n.length()-3);
+       v.put("title",Notes.cut(title,180));
+       v.put("folder",d[1].isEmpty()?name:d[1].substring(0,d[1].length()-1));
+       v.put("summary",Notes.cut(Notes.plain(s.replaceFirst("^# +[^\\n]*","")),160));
+       List<String> imgs=Notes.images(s);v.put("cover",imgs.isEmpty()?null:imgs.get(0));
+       notes.add(v);changed++;
+      }else{if(mt<=0||sz<0)unknownImageStamp=true;v.put("base",n);pics.add(v);}
+     }
+     if(seen.size()>=256||notes.size()+pics.size()>=32||(!notes.isEmpty()&&changed==12)){
+      flush(notes,pics,seen);if(changed==12&&!notified){notified=true;first.run();}
+     }
+    }
+   }
+  }
+  }
+  check();flush(notes,pics,seen);
+  if(errors>0)throw new IOException();
+  publishCounts(totals);
+  long now=System.currentTimeMillis();
+  if(verifyMissing){
+   long old=count(),present=DatabaseUtils.longForQuery(db,"SELECT count(*) FROM item WHERE hidden=0 AND doc IN (SELECT doc FROM seen)",null);
+   if(old>0&&(present==0||present*2<old))throw new IOException();
+   db.beginTransactionNonExclusive();
+   try{
+    try(SQLiteStatement missing=db.compileStatement("UPDATE item SET miss=miss+1 WHERE hidden=0 AND miss<2 AND doc NOT IN (SELECT doc FROM seen)");
+        SQLiteStatement images=db.compileStatement("UPDATE image SET miss=miss+1 WHERE miss<2 AND doc NOT IN (SELECT doc FROM seen)")){
+     if(missing.executeUpdateDelete()>0)notesRevision++;
+     if(images.executeUpdateDelete()>0)imageRevision++;
+    }
+    db.execSQL("DELETE FROM meta");db.execSQL("INSERT INTO meta VALUES(?)",new Object[]{now});
+    db.setTransactionSuccessful();
+   }finally{db.endTransaction();}
+   last=now;
+  }
+ }
+ void flush(List<ContentValues> notes,List<ContentValues> pics,List<String> seen){
+  if(notes.isEmpty()&&pics.isEmpty()&&seen.isEmpty())return;
+  db.beginTransactionNonExclusive();
+  try{
+   for(String id:seen)db.execSQL("INSERT OR IGNORE INTO seen VALUES(?)",new Object[]{id});
+   boolean notify=!notes.isEmpty()&&last>0&&dotsEnabled()&&hasSources();
+   for(ContentValues v:notes){
+    boolean updated=notify&&v.containsKey("mtime")&&v.containsKey("bytes")&&v.containsKey("path")&&DatabaseUtils.longForQuery(db,"SELECT NOT EXISTS(SELECT 1 FROM item WHERE doc=? AND mtime IS ? AND bytes IS ? AND title IS ? AND summary IS ? AND path IS ?)",new String[]{v.getAsString("doc"),v.getAsString("mtime"),v.getAsString("bytes"),v.getAsString("title"),v.getAsString("summary"),v.getAsString("path")})!=0;
+    String tags=v.getAsString("_tags");v.remove("_tags");
+    if(db.update("item",v,"doc=?",new String[]{v.getAsString("doc")})==0){
+     v.put("id",(rand.nextLong()&0x3fffffffffffffffL)+1);db.insertOrThrow("item",null,v);
+    }
+    long note=v.containsKey("id")?v.getAsLong("id"):DatabaseUtils.longForQuery(db,"SELECT id FROM item WHERE doc=?",new String[]{v.getAsString("doc")});
+    db.execSQL("DELETE FROM note_tag WHERE note=?",new Object[]{note});
+    if(!tags.isEmpty())for(String tag:tags.split("\n"))db.execSQL("INSERT OR IGNORE INTO note_tag VALUES(?,?)",new Object[]{tag,note});
+    if(v.containsKey("samples"))indexPhrases(note,v.getAsString("samples"));
+    if(updated)markUpdates(note);
+   }
+   for(ContentValues v:pics)db.insertWithOnConflict("image",null,v,SQLiteDatabase.CONFLICT_REPLACE);
+   db.setTransactionSuccessful();
+  }finally{db.endTransaction();}
+  if(!notes.isEmpty())notesRevision++;if(!pics.isEmpty())imageRevision++;
+  notes.clear();pics.clear();seen.clear();
+ }
+}

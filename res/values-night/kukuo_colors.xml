@@ -1,0 +1,15 @@
+<resources>
+    <color name="kukuo_surface">#211B30</color>
+    <color name="kukuo_text">#F8F5FF</color>
+    <color name="kukuo_secondary">#BEB4D0</color>
+    <color name="kukuo_accent">#BFA4FF</color>
+    <color name="kukuo_tag_surface">#382B55</color>
+    <color name="kukuo_like">#FF89AC</color>
+    <color name="kukuo_favorite">#FFBD32</color>
+    <color name="kukuo_on_accent">#211B30</color>
+    <color name="kukuo_brand_violet">#7C3AED</color>
+    <color name="kukuo_brand_paper">#FEFCFF</color>
+    <color name="kukuo_brand_fold">#C5AEFF</color>
+    <color name="kukuo_brand_ink">#302644</color>
+    <color name="kukuo_brand_blush">#F3A5C3</color>
+</resources>

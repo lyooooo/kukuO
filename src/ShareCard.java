@@ -1,0 +1,208 @@
+package app.weizhuang.biji;
+import android.graphics.*;
+import android.text.*;
+import java.util.*;
+import com.google.zxing.*;
+import com.google.zxing.common.BitMatrix;
+import com.google.zxing.qrcode.QRCodeWriter;
+
+// Stable 1080px design space, shared by the low-resolution editor and final PNG.
+final class ShareCard {
+ final ImageExport e;
+ final int paper,ink,muted,body;
+ final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
+ final ArrayList<Runnable> layers=new ArrayList<>();
+ Canvas c;
+ int y=72;
+ ShareCard(ImageExport editor){
+  e=editor;boolean dark=e.night;
+  paper=dark?NIGHT:PAPER;ink=dark?0xfff8f5ff:0xff302644;
+  body=ink;muted=dark?0xffbeb4d0:0xff71687f;
+  accent=dark?0xffbfa4ff:0xff7c3aed;marker=dark?0xff382b55:0xfff1ebff;
+ }
+ static BitMatrix qr(String url)throws WriterException{
+  return new QRCodeWriter().encode(url,BarcodeFormat.QR_CODE,1,1,Collections.singletonMap(EncodeHintType.CHARACTER_SET,"UTF-8"));
+ }
+ static final int LEFT=80,WIDTH=920;
+ static final int PAPER=0xfffefcff,NIGHT=0xff211b30;
+ final int accent,marker;
+ static final class Book {
+  static Typeface load(Main a){
+   try{return Typeface.createFromAsset(a.getAssets(),"vi/Excerpt.otf");}
+   catch(RuntimeException missing){return Typeface.SERIF;}
+  }
+ }
+ StaticLayout layout(String s,int size,int color){
+  TextPaint p=new TextPaint(Paint.ANTI_ALIAS_FLAG|Paint.SUBPIXEL_TEXT_FLAG);
+  p.setTextSize(size);p.setColor(color);
+  if(e.book==null)e.book=Book.load(e.a);
+  p.setTypeface(e.book);p.setLetterSpacing(0.055f);
+  p.setStyle(Paint.Style.FILL_AND_STROKE);p.setStrokeWidth(size*0.012f);p.setStrokeJoin(Paint.Join.ROUND);
+  return StaticLayout.Builder.obtain(s,0,s.length(),p,WIDTH).setIncludePad(false)
+   .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY).setLineSpacing(0,1.01f).build();
+ }
+ // Do not paraphrase the selection. Only a short opening sentence is promoted.
+ static int opening(String s){
+  int end=0;
+  for(int i=0;i<s.length()&&i<110;i++){
+   char ch=s.charAt(i);
+   if(ch=='\n'){end=i;break;}
+   if("。！？!?".indexOf(ch)>=0||ch=='.'&&(i+1==s.length()||Character.isWhitespace(s.charAt(i+1)))){
+    end=i+1;
+    while(end<s.length()&&"。！？!?」』”’）】".indexOf(s.charAt(end))>=0)end++;
+    break;
+   }
+  }
+  return end==0?s.length():end;
+ }
+ void passage(String value,int size,boolean lead){
+  if(value.isEmpty())return;
+  StaticLayout block=layout(value,size,body);
+  if(lead){
+   int cut=opening(value);
+   String first=value.substring(0,cut);
+   StaticLayout big=layout(first,Math.round(size*1.19f),ink);
+   if(big.getLineCount()<=3){
+    int pause=first.indexOf('，')+1;
+    if(pause>=3&&pause<=8&&big.getLineCount()>1&&first.length()-pause>=4){
+     StaticLayout split=layout(first.substring(0,pause)+"\n"+first.substring(pause),Math.round(size*1.19f),ink);
+     if(split.getLineCount()<=big.getLineCount())big=split;
+    }
+    paragraph(big,true);
+    String rest=value.substring(cut).trim();
+    if(rest.isEmpty())return;
+    y+=22;block=layout(rest,size,body);
+   }
+  }
+  paragraph(block,lead&&layers.isEmpty());
+ }
+ void paragraph(StaticLayout block,boolean mark){
+  int top=y;
+  layers.add(()->{
+   c.save();c.translate(LEFT,top);
+   if(mark){
+    int row=Math.min(1,block.getLineCount()-1);
+    float l=block.getLineLeft(row)-14,r=block.getLineRight(row)+10;
+    float base=block.getLineBaseline(row),em=block.getPaint().getTextSize();
+    if(r-l>26)brush(l,r,base-em*.75f,base+em*.13f);
+   }
+   block.draw(c);c.restore();
+  });
+  y+=block.getHeight();if(y>7800)throw new IllegalArgumentException();
+ }
+ void brush(float l,float r,float t,float b){
+  float w=r-l,h=b-t;Path stroke=new Path();
+  stroke.moveTo(l,t+h*.34f);stroke.quadTo(l+w*.22f,t-h*.12f,r-14,t);
+  stroke.quadTo(r+10,t+3,r-2,t+h*.45f);stroke.lineTo(r-9,t+h*.52f);
+  stroke.quadTo(r+6,b-4,r-28,b-3);stroke.quadTo(l+w*.48f,b-8,l+14,b+5);
+  stroke.quadTo(l-10,b+7,l,t+h*.34f);stroke.close();
+  paint.setColor(marker);c.drawPath(stroke,paint);
+ }
+ void quote(int top){
+  c.save();c.translate(LEFT,top);paint.setColor(accent);
+  Path p=new Path();p.moveTo(40,0);p.cubicTo(18,9,0,30,0,50);
+  p.cubicTo(0,82,45,79,45,53);p.cubicTo(45,40,36,32,22,33);
+  p.quadTo(27,18,46,6);p.close();
+  c.drawPath(p,paint);c.translate(55,0);c.drawPath(p,paint);c.restore();
+ }
+ void label(String s,int x,int baseline,int size,int color,Typeface font,boolean right,int max){
+  TextPaint p=new TextPaint(Paint.ANTI_ALIAS_FLAG);p.setColor(color);p.setTextSize(size);p.setTypeface(font);
+  p.setTextAlign(right?Paint.Align.RIGHT:Paint.Align.LEFT);
+  c.drawText(TextUtils.ellipsize(s.replace('\n',' '),p,max,TextUtils.TruncateAt.END).toString(),x,baseline,p);
+ }
+ void header(boolean show){
+  if(e.signed){
+   Bitmap avatar=e.x.avatar;
+   if(avatar==null)avatar=e.x.avatar=e.x.asset("vi/avatar.png");
+   c.save();c.translate(LEFT,88);
+   Path circle=new Path();circle.addCircle(90,90,90,Path.Direction.CW);c.clipPath(circle);
+   e.x.crop(c,avatar,180,180,paint);c.restore();
+   label(e.x.nickname(),302,show?165:199,62,ink,e.a.strong,false,698);
+  }
+  if(show){
+   String title=e.title.trim();
+   if(!title.startsWith("《")||!title.endsWith("》"))title="《"+title+"》";
+   label("摘录于 "+title,e.signed?302:LEFT,e.signed?236:126,44,muted,e.a.regular,false,e.signed?698:WIDTH);
+  }
+ }
+ void quoteBlock(CharSequence text,int size){
+  int top=y;
+  if(text.length()==0){
+   layers.add(()->{paint.setColor(marker);c.drawRect(LEFT,top,LEFT+WIDTH,top+3,paint);});
+   y+=3;return;
+  }
+  TextPaint p=new TextPaint(Paint.ANTI_ALIAS_FLAG|Paint.SUBPIXEL_TEXT_FLAG);
+  p.setTextSize(Math.min(50,size));p.setTypeface(e.a.regular);p.setColor(ink);p.linkColor=accent;
+  StaticLayout block=StaticLayout.Builder.obtain(text,0,text.length(),p,WIDTH-45)
+   .setIncludePad(true).setLineSpacing(0,1.14f).build();
+  int h=block.getHeight();
+  if(h>7700-y)throw new IllegalArgumentException();
+  layers.add(()->{
+   c.save();c.translate(LEFT,top);paint.setColor(e.night?accent:0xffc5aeff);
+   c.drawRoundRect(0,0,9,h,4,4,paint);
+   c.translate(45,0);block.draw(c);c.restore();
+  });
+  y+=h;
+ }
+ void panel(int i){
+  int from=e.tops.get(i),to=e.ends.get(i),top=y;
+  float zoom=928f/e.sourceWidth();
+  int h=(int)Math.ceil((to-from)*zoom);
+  if(h>7700-y)throw new IllegalArgumentException();
+  layers.add(()->{
+   c.save();c.translate(76,top);c.clipRect(0,0,928,h);c.drawColor(e.a.readerPaper);
+   c.scale(zoom,zoom);e.drawSection(c,from,to,e.a.readerPaper);c.restore();
+  });
+  y+=h;
+ }
+ Bitmap render(boolean preview){
+  boolean show=e.showTitle&&!e.title.isEmpty();
+  layers.clear();y=e.signed?350:show?194:84;
+  int quoteY=y,total=0;
+  String excerpt=e.direct?e.excerpt():null;
+  if(e.direct)total=excerpt.length();else for(int i=e.first;i<=e.last;i++)if(e.lines.get(i)!=null&&!(i==0&&e.title.equals(e.lines.get(i))))total+=e.lines.get(i).length();
+  int size=total<=100?80:total<=220?57:total<=480?46:36;
+  boolean quoted=false;
+  if(e.direct){quoted=true;y+=102;passage(excerpt,size,true);}
+  else for(int i=e.first;i<=e.last;i++){
+   String line=e.lines.get(i);
+   if(i==0&&!e.title.isEmpty()&&e.title.equals(line))continue;
+   if(line!=null&&line.trim().isEmpty())continue;
+   if(!layers.isEmpty())y+=32;
+   CharSequence quote=e.quotes.get(i);
+   if(quote!=null){quoteBlock(quote,size);continue;}
+   if(layers.isEmpty()&&line!=null){quoted=true;y+=102;}
+   if(line==null)panel(i);else passage(line.trim(),size,layers.isEmpty());
+  }
+  if(layers.isEmpty()&&!show)throw new IllegalArgumentException();
+  int divider=y+(layers.isEmpty()?0:136);
+  int height=divider+(e.code!=null?250:182);
+  if(height>7850)throw new IllegalArgumentException();
+  int w=preview?540:1080;
+  Bitmap b=Bitmap.createBitmap(w,(height*w+1079)/1080,Bitmap.Config.ARGB_8888);
+  c=new Canvas(b);c.scale(w/1080f,w/1080f);c.drawColor(paper);
+  paint.setAntiAlias(true);header(show);if(quoted)quote(quoteY);
+  for(Runnable draw:layers)draw.run();
+  paint.setColor(e.night?0xff473c60:0xffe3dfee);c.drawRect(76,divider,1004,divider+2,paint);
+  int mid=divider+(e.code==null?88:125);
+  if(e.showLogo){
+   Glyph.brand(c,76,mid-38,76);
+   if(e.mark==null||e.markDark!=e.night){e.markDark=e.night;e.mark=e.x.asset(e.night?"vi/wordmark-dark.png":"vi/wordmark.png");}
+   if(e.mark!=null)c.drawBitmap(e.mark,null,new Rect(169,mid-22,344,mid+23),paint);
+   else label("kukuO",169,mid+18,49,ink,e.a.strong,false,222);
+  }
+  if(e.code==null)label(e.date,1000,mid+15,42,muted,e.a.latin,true,540);
+  else{
+   if(!e.caption.isEmpty())label(e.caption,792,mid-4,e.caption.length()>10?32:38,muted,e.a.regular,true,395);
+   label(e.date,792,mid+(e.caption.isEmpty()?13:50),34,muted,e.a.latin,true,400);
+   int n=e.code.getWidth(),unit=176/n;
+   if(unit<2)throw new IllegalArgumentException();
+   int ox=916-n*unit/2,oy=mid-n*unit/2;
+   paint.setColor(Color.WHITE);c.drawRoundRect(824,mid-92,1008,mid+92,10,10,paint);
+   paint.setColor(Color.BLACK);paint.setAntiAlias(false);
+   for(int j=0;j<n;j++)for(int i=0;i<n;i++)if(e.code.get(i,j))
+    c.drawRect(ox+i*unit,oy+j*unit,ox+(i+1)*unit,oy+(j+1)*unit,paint);
+  }
+  return b;
+ }
+}

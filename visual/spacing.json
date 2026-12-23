@@ -1,0 +1,11 @@
+{
+  "version": "1.1",
+  "unit": "dp",
+  "navigation": {"icon":24, "gap":2, "lineBox":20, "targetHeight":60},
+  "allFollowing": {"icon":24, "disc":44, "labelColor":"accent", "gap":2, "lineBox":20, "targetWidth":72, "targetHeight":80},
+  "count": {"icon":24, "gap":4},
+  "action": {"icon":[16,18], "gap":6},
+  "field": {"icon":[17,18], "gap":8},
+  "row": {"icon":24, "gap":12, "settingsInset":14},
+  "brand": {"gapRatio":0.25}
+}
