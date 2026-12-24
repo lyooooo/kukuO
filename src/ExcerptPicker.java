@@ -48,28 +48,38 @@ final class ExcerptPicker {
   if(t.indexOf(10)>=0)score+=40;
   return score;
  }
- void select(Store store,List<Row> rows,long seed,Style[] styles){
+ void select(Store store,List<Row> rows,long seed,Style[] styles,CoverGlyphs glyphs){
   Map<Row,Map<String,String>> all=new LinkedHashMap<>();
   Map<String,Integer> batch=new HashMap<>();
+  Map<Row,Style> repairs=new HashMap<>();
   Set<String> fresh=new HashSet<>();
   for(Row row:rows){
    if(row.cover!=null)continue;
-   Map<String,String> opts=row.lockedStyle==null?candidates(row):Collections.singletonMap(fingerprint(row.excerpt),row.excerpt);
-   all.put(row,opts);if(row.lockedStyle==null)fresh.addAll(opts.keySet());
+   if(row.lockedStyle!=null&&!row.manual)try{
+    Style pinned=new Style(new org.json.JSONArray(row.lockedStyle));
+    if(pinned.font>=0&&pinned.font<Covers.BUILTIN.length&&pinned.min>=1&&pinned.max>=pinned.min&&pinned.max<=18
+       &&!glyphs.probe(pinned).supports(row.excerpt))repairs.put(row,pinned);
+   }catch(org.json.JSONException ignored){}
+   boolean choose=row.lockedStyle==null||repairs.containsKey(row);
+   Map<String,String> opts=choose?candidates(row):Collections.singletonMap(fingerprint(row.excerpt),row.excerpt);
+   all.put(row,opts);if(choose)fresh.addAll(opts.keySet());
    for(String key:opts.keySet())batch.merge(key,1,Integer::sum);
   }
   Set<Integer> common=store.repeated(fresh);
   for(Map.Entry<Row,Map<String,String>> entry:all.entrySet()){
    Row r=entry.getKey();Map<String,String> opts=entry.getValue();
-   long k=Style.mix(r.id,seed);long best=Long.MIN_VALUE;
-   Style style=styles[(int)(k%styles.length)];
+   boolean repair=repairs.containsKey(r);
+   String previous=r.excerpt;
+   long k=Style.mix(r.id,repair?r.coverSeed:seed);long best=Long.MIN_VALUE;
+   Style style=repair?repairs.get(r):styles[(int)(k%styles.length)];
+   CoverGlyphs.Probe font=r.lockedStyle==null||repair?glyphs.probe(style):null;
    int target=style.count(k);
-   if(r.lockedStyle==null){
-    r.coverSeed=seed;
+   if(font!=null){
+    if(!repair)r.coverSeed=seed;
     r.excerpt=Notes.title(r.title,r.path);
     if(r.title!=null&&!r.title.equals(Notes.title(null,r.path))&&!opts.isEmpty()&&opts.keySet().stream().allMatch(fp->batch.get(fp)>1||common.contains(fp.hashCode())))r.excerpt=Notes.title(null,r.path);
    }
-   if(r.lockedStyle==null)for(Map.Entry<String,String> choice:opts.entrySet()){
+   if(font!=null)for(Map.Entry<String,String> choice:opts.entrySet()){
     String key=choice.getKey(),t=choice.getValue();
     if(batch.get(key)>1||seen.containsKey(key)||common.contains(key.hashCode()))continue;
     int capacity=target*(style.bg>=7?7:8);
@@ -77,7 +87,15 @@ final class ExcerptPicker {
      String[] lines=t.split("\n");t=String.join("\n",Arrays.copyOf(lines,Math.min(lines.length,target)));
     }
     long score=rank(t,capacity,k);
-    if(score>best){best=score;r.excerpt=t;}
+    if(score>best&&font.supports(t)){best=score;r.excerpt=t;}
+   }
+   if(font!=null&&best==Long.MIN_VALUE&&!font.supports(r.excerpt)){
+    String file=Notes.title(null,r.path);
+    r.excerpt=font.supports(file)?file:font.supports("笔记")?"笔记":font.supports("Note")?"Note":"";
+   }
+   if(repair&&!r.excerpt.isEmpty()){
+    store.db.execSQL("UPDATE note_cover SET excerpt=? WHERE note=? AND manual=0 AND style=? AND excerpt=? AND seed=?",
+     new Object[]{r.excerpt,r.id,r.lockedStyle,previous,r.coverSeed});
    }
    String chosen=fingerprint(r.excerpt);window.addLast(Collections.singleton(chosen));
    seen.merge(chosen,1,Integer::sum);

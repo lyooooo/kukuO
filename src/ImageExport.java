@@ -248,7 +248,7 @@ final class ImageExport {
  void pickDate(){
   String[] options=new String[3];
   for(int i=0;i<3;i++)options[i]=dateNames[i]+"    "+(dates[i].isEmpty()?"未提供":dates[i]);
-  new AlertDialog.Builder(a).setTitle("卡片日期").setSingleChoiceItems(options,dateMode,(d,i)->{
+  new ViAlert(a).setTitle("卡片日期").setSingleChoiceItems(options,dateMode,(d,i)->{
    if(dates[i].isEmpty()){a.toast(i==0?"请在笔记属性中填写 created 或创建时间":"该文件没有修改时间");return;}
    dateMode=i;date=dates[i];a.prefs.edit().putInt("shareDate",i).apply();d.dismiss();refresh(true);
   }).setNegativeButton("取消",null).show();
@@ -277,7 +277,7 @@ final class ImageExport {
     return row;
    }
   };
-  new AlertDialog.Builder(a).setTitle(start?"从哪一"+unit+"开始":"到哪一"+unit+"结束")
+  new ViAlert(a).setTitle(start?"从哪一"+unit+"开始":"到哪一"+unit+"结束")
    .setSingleChoiceItems(rows,start?lowIndex():highIndex(),(d,i)->{
     if(start)setBounds(i,Math.max(highIndex(),i));else setBounds(Math.min(lowIndex(),i),i);
     d.dismiss();refresh(!start);
@@ -294,10 +294,10 @@ final class ImageExport {
    String name=address?"公开链接":"二维码文案 · 最多 12 字";
    input.setContentDescription(name);input.setTextSize(15);
    TextView label=a.txt(name,13,a.GRAY,false);label.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
-   label.setTextColor(input.getHintTextColors());x.add(fields,label,MATCH_PARENT,32);x.add(fields,input,MATCH_PARENT,48);
+   x.add(fields,label,MATCH_PARENT,32);x.add(fields,input,MATCH_PARENT,48);
   }
   ScrollView form=new ScrollView(a);form.addView(fields);
-  AlertDialog d=new AlertDialog.Builder(a).setTitle("分享二维码").setMessage("仅填入可公开的网页地址，二维码会包含完整链接。")
+  AlertDialog d=new ViAlert(a).setTitle("分享二维码").setMessage("仅填入可公开的网页地址，二维码会包含完整链接。")
    .setView(form).setPositiveButton("确定",null).setNegativeButton("取消",null)
    .setNeutralButton("移除",(v,i)->{code=null;link="";refresh(true);}).show();
   d.getButton(-1).setOnClickListener(v->{
@@ -387,7 +387,7 @@ final class ImageExport {
   field.setGravity(Gravity.START);field.setTextIsSelectable(true);field.setLineSpacing(0,1.3f);
   field.setPadding(a.dp(22),a.dp(12),a.dp(22),a.dp(20));
   ScrollView box=new ScrollView(a);box.addView(field);
-  AlertDialog d=new AlertDialog.Builder(a).setTitle("长按文字，拖动两端选取").setView(box)
+  AlertDialog d=new ViAlert(a).setTitle("长按文字，拖动两端选取").setView(box)
     .setNegativeButton("取消",null).setPositiveButton("使用选文",null).show();
   box.setBackgroundColor(a.WHITE);
   d.getButton(-1).setOnClickListener(v->{
@@ -445,7 +445,7 @@ final class ImageExport {
   x.add(top,x.act("取消",14,a.GRAY,x::dismiss),56,48);
   x.add(top,a.txt("分享图片",17,a.BLACK,true),0,48);split=x.act("分图",13,a.RED,()->{
    if(plan==null||busy)return;
-   new AlertDialog.Builder(a).setTitle("导出方式")
+   new ViAlert(a).setTitle("导出方式")
     .setSingleChoiceItems(new String[]{"单张长图","分成 "+(breaks.length-1)+" 张"},separate?1:0,(d,i)->{
      separate=i==1;updateSplit();d.dismiss();
     }).show();

@@ -165,7 +165,7 @@ final class CoverEditor {
    if(sample.isEmpty())sample="慢慢来";
    for(Style item:covers.styles){
     LinearLayout tile=ux.col();tile.setGravity(Gravity.CENTER);tile.setContentDescription(item.name);
-    Covers.Art art=covers.new Art(item,sample,key);ux.round(art,10);
+    Covers.Art art=covers.new Art(covers.effective(item),sample,key);ux.round(art,10);
     ux.add(tile,art,92,112);a.space(tile,4);
     TextView name=a.txt(item.name,12,a.BLACK,true);ux.ell(name,1);ux.add(tile,name,92,22);
     tile.setOnClickListener(v->choose(item));ux.add(choices,tile,104,150);a.spaceHorizontal(choices,8);
@@ -199,7 +199,7 @@ final class CoverEditor {
   if(on){field.requestFocus();field.setSelection(field.length());field.post(()->{if(!closed)keyboard.showSoftInput(field,0);});}
   else{keyboard.hideSoftInputFromWindow(field.getWindowToken(),0);jump(Math.max(0,base+Math.max(0,from)),false);}
  }
- void choose(Style s){revision++;style=s;auto=false;render();}
+ void choose(Style s){revision++;style=covers.effective(s);auto=false;render();}
  void set(String t){internal=true;field.setText(t);internal=false;render();}
  final Runnable draw=()->drawPreview();
  boolean pending,sharing;
@@ -250,7 +250,7 @@ final class CoverEditor {
     String body=Notes.body(db.raw(row.doc,131072));
     if(!body.isEmpty())rows.get(0).samples=Notes.excerpts(body,new Random(fresh));
    }catch(IOException|RuntimeException ignored){}
-   new ExcerptPicker().select(db,rows,fresh,covers.choices);
+   new ExcerptPicker().select(db,rows,fresh,covers.choices,covers.glyphs);
    Row r=rows.get(0);
    a.runOnUiThread(()->{
     if(closed||request!=revision||r.excerpt==null)return;

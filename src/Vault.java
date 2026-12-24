@@ -11,7 +11,7 @@ class Vault {
  final Store s;
  String theme="",style="",accent="",css="";
  int font=17;
- boolean missing,bookmarksRead;
+ boolean missing,bookmarksRead,configAbsent;
  final Set<String> files=new HashSet<>(),folders=new HashSet<>();
  Vault(Store s){this.s=s;}
  String child(String parent,String name)throws IOException{
@@ -39,7 +39,7 @@ class Vault {
   String config;
   try{
    config=child(DocumentsContract.getTreeDocumentId(s.tree),".obsidian");
-   if(config==null){missing=true;unavailable("无法读取 .obsidian");return;}
+   if(config==null){configAbsent=true;missing=true;unavailable("无法读取 .obsidian");return;}
   }catch(Exception e){missing=true;unavailable("无法读取 .obsidian");return;}
   try{
    String bookmark=child(config,"bookmarks.json");

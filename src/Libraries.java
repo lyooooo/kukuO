@@ -119,7 +119,7 @@ final class Libraries {
  }
  void options(Uri t){
   String[] options=current(t)?new String[]{"设置本机别名","从列表移除"}:new String[]{a.granted(t)?"切换到此库":"重新授权","设置本机别名","从列表移除"};
-  new AlertDialog.Builder(a).setTitle(name(t)).setItems(options,(dialog,i)->{
+  new ViAlert(a).setTitle(name(t)).setItems(options,(dialog,i)->{
    if(i==options.length-1)confirmRemove(t);
    else if(i==options.length-2)rename(t);
    else switchTo(t);
@@ -129,7 +129,7 @@ final class Libraries {
   EditText field=new EditText(a);field.setSingleLine();field.setHint(base(t));
   field.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(32)});
   field.setText(a.prefs.getString(key(t)+"-alias",""));field.setSelection(field.length());
-  new AlertDialog.Builder(a).setTitle("设置本机别名").setMessage("留空恢复原名。不会重命名文件夹，也不影响 Obsidian 联动。")
+  new ViAlert(a).setTitle("设置本机别名").setMessage("留空恢复原名。不会重命名文件夹，也不影响 Obsidian 联动。")
    .setView(field).setNegativeButton("取消",null).setPositiveButton("保存",(d,i)->{
     a.prefs.edit().putString(key(t)+"-alias",field.getText().toString().trim()).apply();
     if(a.screen==3)a.prefsPage();else if(a.store==null)a.welcome();
@@ -137,7 +137,7 @@ final class Libraries {
    }).show();
  }
  void confirmRemove(Uri t){
-  new AlertDialog.Builder(a).setTitle("移除「"+name(t)+"」？")
+  new ViAlert(a).setTitle("移除「"+name(t)+"」？")
    .setMessage((current(t)?"将退出当前笔记库。":"")+"移除后释放文件夹读取权限，不删除原文件。本地索引、批注和设置保留，重新添加同一文件夹可继续使用。")
    .setNegativeButton("取消",null).setPositiveButton("移除",(d,i)->remove(t)).show();
  }

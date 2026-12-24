@@ -82,7 +82,7 @@ public class Main extends Activity {
    String f=dirs.get(j);
    labels[j]=f+"   ·   "+data.get(f)+" 篇";
   }
-  new AlertDialog.Builder(this).setTitle("全部文件夹").setItems(labels,(d,j)->{
+  new ViAlert(this).setTitle("全部文件夹").setItems(labels,(d,j)->{
    folder=dirs.get(j);feed(1,false);
   }).setNeutralButton("管理排除范围",(d,j)->{prefsPage();openExclusions();}).show();
  }
@@ -355,6 +355,7 @@ public class Main extends Activity {
  }
  void frameReady(View page){if(page==awaiting)awaiting=null;}
  void show(LinearLayout v,int page){
+  if(ux.pendingClear!=null)ux.pendingClear.detach();
   awaiting=null;topicTicket++;refreshTopics=topTopics=null;
   if(v.getBackground()==null)v.setBackgroundColor(WHITE);
   if(page!=8)exclusions=null;
@@ -363,10 +364,11 @@ public class Main extends Activity {
   }
   if(page!=Experience.FOLLOWING)ux.updateListDots=null;
   if(page!=Experience.CHANNEL)ux.channelScroll=null;
-  if(page!=3&&page!=6&&page!=7&&page!=8&&page!=Experience.INTERESTS&&page!=Experience.RELINK)ux.settingsScroll=null;
+  if(page!=3&&page!=6&&page!=7&&page!=8&&page!=TrailPage.SCREEN&&page!=Experience.INTERESTS&&page!=Experience.RELINK)ux.settingsScroll=null;
   if(page!=Experience.ME)ux.profileScroll=null;
   if(page!=Experience.SEARCH){ux.cancelSearch();ux.pendingInput=null;ux.searchBody=null;ux.searchScroll=null;ux.field=null;}
   recoverReader=null;readingScroll=null;closeReader();screen=page;if(page==1)refreshDots();root=v;host.removeAllViews();host.addView(v,new FrameLayout.LayoutParams(MATCH_PARENT,MATCH_PARENT));
+  if(ux.pendingClear!=null)ux.pendingClear.mount();
  }
  protected void onCreate(Bundle b){
   super.onCreate(b);
@@ -379,9 +381,11 @@ public class Main extends Activity {
   host.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i;});
   setContentView(host);
   io.execute(()->SharedImages.prune(getApplicationContext()));
-  welcome();
   String t=prefs.getString("tree",null);
-  if(t!=null&&!prefs.getBoolean("choose",false))open(Uri.parse(t),b);
+  if(t==null||prefs.getBoolean("choose",false)){welcome();return;}
+  Uri saved=Uri.parse(t);
+  if(!android.provider.DocumentsContract.isTreeUri(saved)){welcome();return;}
+  restoreLibrary(saved,b);
  }
  boolean granted(Uri u){
   for(UriPermission p:getContentResolver().getPersistedUriPermissions())if(p.isReadPermission()&&p.getUri().equals(u))return true;
@@ -392,23 +396,35 @@ public class Main extends Activity {
   if(store!=null){
    if(!granted(store.tree)){disconnect();welcome();toast("授权已失效，请重新选择");return;}
    if(returning&&!scanning)store.stopped=false;
+   if(ux.pendingClear!=null)ux.pendingClear.resume();
+   if(returning){
+    Store owner=store;
+    io.execute(()->{
+     if(store!=owner||!owner.trails.expireOnResume())return;
+     runOnUiThread(()->{
+      if(store==owner&&screen==1&&mode==2)feed(2,false);
+     });
+    });
+   }
    if(returning&&screen==Experience.SEARCH)ux.loadResults();
    resumeReader();watch();if(screen==3||screen==1&&mode==4)syncConfig();if(quickReturn||System.currentTimeMillis()-store.last>900000)scan(false);
    else if(returning&&!scanning)checkFollows(store);
    quickReturn=false;
   }
  }
- protected void onStop(){if(screen==Experience.SEARCH){ux.searchY=ux.searchScroll.getScrollY();ux.cancelSearch();}if(reader!=null)reader.onPause();active=false;unwatch();if(store!=null)store.stopped=true;super.onStop();}
+ protected void onStop(){if(ux.pendingClear!=null)ux.pendingClear.pause();if(screen==Experience.SEARCH){ux.searchY=ux.searchScroll.getScrollY();ux.cancelSearch();}if(reader!=null)reader.onPause();active=false;unwatch();if(store!=null)store.stopped=true;super.onStop();}
  protected void onDestroy(){
   disconnect();images.shutdownNow();index.execute(io::shutdown);index.shutdown();super.onDestroy();
  }
  void releaseCaches(){
   cache.evictAll();aliases.evictAll();dimensions.evictAll();
-  covers.layouts.evictAll();covers.faces.evictAll();covers.frozen.evictAll();covers.pets.clear();
+  covers.layouts.evictAll();covers.glyphs.clear();covers.faces.evictAll();covers.frozen.evictAll();covers.pets.clear();
  }
  public void onTrimMemory(int n){
   super.onTrimMemory(n);
-  if(n>=TRIM_MEMORY_RUNNING_LOW)releaseCaches();
+  // UI_HIDDEN is a visibility change, not a low-memory warning.
+  if(n==TRIM_MEMORY_UI_HIDDEN)cache.trimToSize(cache.maxSize()/2);
+  else if(n>=TRIM_MEMORY_RUNNING_LOW)releaseCaches();
   else if(n>=TRIM_MEMORY_RUNNING_MODERATE)cache.trimToSize(cache.maxSize()/2);
  }
  public void onLowMemory(){super.onLowMemory();releaseCaches();}
@@ -417,13 +433,14 @@ public class Main extends Activity {
   topicList=Collections.emptyList();hotCache=Collections.emptyList();
  }
  void disconnect(){
+  if(ux.pendingClear!=null){ux.pendingClear.pause();ux.pendingClear.detach();ux.pendingClear=null;}
   opening++;clearTopics();
   ux.cancelSearch();ux.dismiss();ux=new Experience(this);closeReader();waitingImages.clear();unwatch();
   lastAttempt=0;Store s=store;store=null;epoch++;scanning=false;wall=null;home=null;history.clear();releaseCaches();
   if(s!=null){s.stopped=true;index.execute(()->io.execute(()->s.db.close()));}
  }
  void welcome(){
-  palette();
+  restoreState=null;palette();
   LinearLayout b=box(true);b.setPadding(dp(24),dp(26),dp(24),dp(16));
   LinearLayout logo=box(false);logo.setGravity(Gravity.CENTER);
   add(logo,wordmark(),102,32,0);add(b,logo,MATCH_PARENT,48,0);
@@ -457,51 +474,96 @@ public class Main extends Activity {
  }
  protected void onSaveInstanceState(Bundle out){
   super.onSaveInstanceState(out);
+  if(screen==RESTORING&&restoreState!=null){
+   for(String field:new String[]{"library","document","feedFolder"})
+    if(restoreState.containsKey(field))out.putString(field,restoreState.getString(field));
+   out.putInt("readingY",restoreState.getInt("readingY"));
+   if(restoreState.containsKey("feedSeed")){
+    out.putLong("feedSeed",restoreState.getLong("feedSeed"));
+    out.putInt("feedMode",restoreState.getInt("feedMode"));
+   }
+  }
+  if(store!=null&&(screen==1||screen==2)&&wall!=null&&(mode<=2||mode==4)){
+   out.putString("library",key);out.putLong("feedSeed",wall.seed);
+   out.putInt("feedMode",mode);out.putString("feedFolder",folder);
+  }
   if(screen==2&&store!=null&&!history.isEmpty()){
    out.putString("library",key);out.putString("document",history.peekLast().doc);
    out.putInt("readingY",readingY());
   }
  }
- void open(Uri t){open(t,null);}
+ static final int RESTORING=16;
+ Bundle restoreState;
  int opening;
- void open(Uri t,Bundle state){
-  if(!granted(t)){toast("授权已失效，请重新选择原文件夹");return;}
+ void restoreLibrary(Uri tree,Bundle state){
+  palette();
+  LinearLayout page=box(true);page.setGravity(Gravity.CENTER);
+  add(page,wordmark(),104,36,0);
+  TextView progress=txt("正在恢复笔记库…",14,GRAY,false);
+  progress.setVisibility(View.INVISIBLE);add(page,progress,MATCH_PARENT,48,0);
+  show(page,RESTORING);restoreState=state;
+  host.postDelayed(()->{if(root==page&&!isDestroyed())progress.setVisibility(View.VISIBLE);},450);
+  open(tree,state,true);
+ }
+ void open(Uri t){open(t,null,false);}
+ void open(Uri t,Bundle state,boolean restoring){
+  if(!granted(t)){
+   if(restoring){restoreState=null;welcome();}
+   toast("授权已失效，请重新选择原文件夹");return;
+  }
   if(libraries.current(t)){ux.dismiss();return;}
   int request=++opening;
   ux.dismiss();
   String k=Libraries.key(t);
-  LinearLayout loading=ux.sheet("正在打开笔记库");
-  ux.add(loading,txt(libraries.name(t),15,GRAY,false),MATCH_PARENT,42);
-  ux.add(loading,new ProgressBar(this),MATCH_PARENT,46);
-  ux.present(loading,false);Dialog wait=ux.dialog;
-  wait.setOnCancelListener(d->{if(opening==request)opening++;});
+  final Dialog wait;
+  if(restoring)wait=null;
+  else{
+   LinearLayout loading=ux.sheet("正在打开笔记库");
+   ux.add(loading,txt(libraries.name(t),15,GRAY,false),MATCH_PARENT,42);
+   ux.add(loading,new ProgressBar(this),MATCH_PARENT,46);
+   ux.present(loading,false);wait=ux.dialog;
+   wait.setOnCancelListener(d->{if(opening==request){opening++;if(screen==RESTORING)welcome();}});
+  }
   io.execute(()->{
    Store candidate=null;
    try{
     if(!libraries.accessible(t))throw new IOException();
     candidate=new Store(getApplicationContext(),t,k);
-    Store s=candidate;s.config();
+    Store s=candidate;s.config();boolean offer=s.trails.initialize();
     String doc=state!=null&&k.equals(state.getString("library"))?state.getString("document"):null;
     List<Row> restored=doc==null?Collections.emptyList():s.query("doc=? LIMIT 1",doc);
     Bitmap face=Portrait.load(this,k,true),land=Portrait.load(this,k,false);
     runOnUiThread(()->{
-     if(opening!=request||isDestroyed()||!granted(t)||!wait.isShowing()){
-      s.db.close();if(wait.isShowing())wait.dismiss();return;
+     if(opening!=request||isDestroyed()||isFinishing()||wait!=null&&!wait.isShowing()){
+      s.db.close();return;
      }
+     if(!granted(t)){
+      s.db.close();if(wait!=null)wait.dismiss();
+      if(store==null)welcome();
+      toast("授权已失效，请重新选择原文件夹");return;
+     }
+     restoreState=null;
      disconnect();store=s;key=k;quickReturn=false;topic="";topicFolder=topicRecent=topicAlpha=false;hotDays=7;hotExpanded=false;
      ux.avatar=face;ux.land=land;covers.open();topicSearch="";palette();watch();
      libraries.remember(t,s.name);
      prefs.edit().putString("tree",t.toString()).putString("name",s.name).putBoolean("choose",false).apply();
-     feed(1,true);
+     if(state!=null&&k.equals(state.getString("library"))&&state.containsKey("feedSeed")){
+      folder=state.getString("feedFolder","");search="";pivot=state.getLong("feedSeed");
+      feed(state.getInt("feedMode",1),false);
+     }else feed(1,true);
      if(!restored.isEmpty()){detail(restored.get(0));restoreY=state.getInt("readingY");}
+     if(offer)TrailPage.offer(this,s);
      if(active&&System.currentTimeMillis()-s.last>900000)scan(false);else if(active)checkFollows(s);
     });
    }catch(Exception e){
     if(candidate!=null)candidate.db.close();
     runOnUiThread(()->{
-     if(opening!=request||isDestroyed()||!wait.isShowing())return;
-     wait.dismiss();
-     new AlertDialog.Builder(this).setTitle("暂时无法打开笔记库")
+     if(opening!=request||isDestroyed()||isFinishing()||wait!=null&&!wait.isShowing())return;
+     if(wait!=null)wait.dismiss();
+     if(screen==RESTORING)welcome();
+     ViAlert problem=new ViAlert(this);
+     if(restoring)problem.setNeutralButton("重试",(d,i)->restoreLibrary(t,state));
+     problem.setTitle("暂时无法打开笔记库")
       .setMessage(libraries.name(t)+"\n请检查文件夹是否已移动、存储设备是否连接，或重新授权。")
       .setNegativeButton("取消",null).setPositiveButton("重新选择",(d,i)->libraries.pick(t)).show();
     });
@@ -642,7 +704,7 @@ public class Main extends Activity {
   String intro="点「＋」会跳转到 Obsidian 记笔记。可在设置中的「Obsidian 联动」更改新建方式。";
   if(!external()){
    if(!first){blocked();return;}
-   new AlertDialog.Builder(this).setTitle("用 Obsidian 记笔记")
+   new ViAlert(this).setTitle("用 Obsidian 记笔记")
     .setMessage(intro+"\n\n"+vault+" · "+QUICK_NAMES[mode]+"\n当前未开启联动。"+READ_ONLY)
     .setNegativeButton("知道了",null).setPositiveButton("去设置",(d,i)->{if(store==owner)ux.settings();}).show();
    prefs.edit().putBoolean(flag,true).apply();return;
@@ -653,7 +715,7 @@ public class Main extends Activity {
   String file=link.getQueryParameter("file");if(file==null)file=link.getQueryParameter("name");
   String target=daily?"由 Obsidian 打开今天的日记，不存在时可能新建。请先启用「日记」核心插件。":
     (create?"将新建笔记":"将打开笔记")+"\n"+file;
-  new AlertDialog.Builder(this).setTitle(QUICK_NAMES[mode])
+  new ViAlert(this).setTitle(QUICK_NAMES[mode])
    .setMessage((first?intro+"\n\n":"")+(mode==CUSTOM?URL_WARNING+"\n\n":"")+"Obsidian · "+vault+"\n"+target)
    .setNegativeButton("取消",null).setPositiveButton(create?"新建":"打开",(d,i)->{
     if(store!=owner||!external()||mode!=quickMode()||!vault.equals(targetVault()))return;
@@ -664,7 +726,7 @@ public class Main extends Activity {
  }
  void ask(String title,String old,java.util.function.Consumer<String> save){
   EditText input=new EditText(this);input.setText(old);input.setSelection(old.length());
-  new AlertDialog.Builder(this).setTitle(title).setView(input).setNegativeButton("取消",null).setPositiveButton("确定",(d,w)->save.accept(input.getText().toString().trim())).show();
+  new ViAlert(this).setTitle(title).setView(input).setNegativeButton("取消",null).setPositiveButton("确定",(d,w)->save.accept(input.getText().toString().trim())).show();
  }
  boolean dark;
  int readingSize=17;
@@ -700,7 +762,7 @@ public class Main extends Activity {
   if(v.savedAt>0)status+="\n上次保存  "+new SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.ROOT).format(new Date(v.savedAt));
   TextView info=txt("主题\n"+status,16,BLACK,true);
   info.setBackgroundColor(WHITE);info.setPadding(dp(16),dp(18),dp(16),dp(12));
-  new AlertDialog.Builder(this).setCustomTitle(info).setSingleChoiceItems(themes,preference(),(d,i)->{
+  new ViAlert(this).setCustomTitle(info).setSingleChoiceItems(themes,preference(),(d,i)->{
    prefs.edit().putInt(key+"theme",i).apply();d.dismiss();palette();prefsPage();
   }).setNeutralButton("重新读取库主题",(d,i)->{
    Store owner=store;
@@ -794,8 +856,9 @@ public class Main extends Activity {
   }
   if(mode==2||mode==6||mode==7){
    LinearLayout hint=ux.col();ux.pad(hint,16,0);ux.put(b,hint);
+   int scope=mode==2?Store.TRAIL:mode==6?Store.HEART:Store.STAR;
    w.linkHint=()->io.execute(()->{
-    long lost=s.missingCount();
+    long lost=s.missingCount(scope);
     runOnUiThread(()->{if(root==b){hint.removeAllViews();ux.recoveryHint(hint,lost);}});
    });
    w.linkHint.run();
@@ -1005,7 +1068,7 @@ public class Main extends Activity {
     if(p.bottom<lo||p.top>hi){canvas.removeView(e.getValue());it.remove();}
    }
    int start=0,stop=bounds.size();
-   while(start<stop){int m=(start+stop)/2;if(bounds.get(m).top<lo-card*23/10-footerHeight)start=m+1;else stop=m;}
+   while(start<stop){int m=(start+stop)/2;if(bounds.get(m).top<lo-card*Covers.MAX_HEIGHT_TENTHS/10-footerHeight)start=m+1;else stop=m;}
    for(int i=start;i<bounds.size();i++){
     Rect p=bounds.get(i);if(p.top>hi)break;
     if(p.bottom<lo||visible.containsKey(i))continue;
@@ -1561,7 +1624,7 @@ public class Main extends Activity {
   add(identity,title,MATCH_PARENT,WRAP_CONTENT,0);
   add(identity,folder,MATCH_PARENT,WRAP_CONTENT,0);
   identity.setContentDescription(filename+"，"+ux.folderName(directory)+"，查看完整路径");
-  identity.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("笔记信息")
+  identity.setOnClickListener(v->new ViAlert(this).setTitle("笔记信息")
     .setMessage(filename+"\n\n"+r.path).setPositiveButton("知道了",null).show());
   add(bar,identity,0,WRAP_CONTENT,1);spaceHorizontal(bar,6);
   TextView follow=action("关注",13,RED,()->{});GradientDrawable pill=bg(WHITE,20);pill.setStroke(dp(1),RED);follow.setBackground(pill);
@@ -1584,7 +1647,7 @@ public class Main extends Activity {
   add(article,txt("正在读取…",15,GRAY,false),MATCH_PARENT,100,0);
   io.execute(()->{
    String content;Store.LinkNote missing=null;
-   try{String raw=s.raw(r.doc,131072);r.createdDate=Notes.creationDate(raw);content=Notes.body(raw);s.db.execSQL("UPDATE item SET review=? WHERE id=?",new Object[]{System.currentTimeMillis(),r.id});}
+   try{String raw=s.raw(r.doc,131072);r.createdDate=Notes.creationDate(raw);content=Notes.body(raw);s.trails.record(r.id);}
    catch(Exception e){missing=s.unavailable(r,e instanceof FileNotFoundException);content="文件暂不可用，以下为缓存摘要。\n\n"+r.summary;}
    Store.LinkNote lost=missing;String body=content;List<String> tags=s.tags(r.id);
    runOnUiThread(()->{
@@ -1594,6 +1657,7 @@ public class Main extends Activity {
 
     if(lost!=null){
      TextView link=ux.inline(action("重新链接笔记",15,RED,()->{
+      if(ux.pendingClear!=null){toast("已有清除任务，请稍候");return;}
       ux.recovery=ux.new Recovery();ux.recovery.open(lost);
      }),"link",18);
      link.setBackground(bg(soft,14));add(inner,link,MATCH_PARENT,48,0);space(inner,12);
@@ -1719,6 +1783,7 @@ public class Main extends Activity {
   return frame;
  }
  public void onBackPressed(){
+  if(screen==RESTORING){opening++;finish();return;}
   if(screen==4)return;
   if(screen==Experience.RELINK){ux.recovery.back();return;}
   if(screen==Experience.FOLLOWING){ux.leaveFollowing();return;}
@@ -1729,7 +1794,7 @@ public class Main extends Activity {
   if(screen==1&&ux.fromDrawer){ux.fromDrawer=false;ux.profile(ux.tab,false);return;}
   if(screen==8){exclusions.back();return;}
   if(screen==7){covers.list();return;}
-  if(screen==6||screen==Experience.INTERESTS){ux.hideKeyboard();prefsPage();return;}
+  if(screen==6||screen==TrailPage.SCREEN||screen==Experience.INTERESTS){ux.hideKeyboard();prefsPage();return;}
   if(screen==5){feed(1,true);return;}
   if(screen==1&&mode==3){ux.backFromTag();return;}
   if(screen==2){

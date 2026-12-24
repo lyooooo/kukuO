@@ -130,7 +130,7 @@ final class ShareCard {
    if(avatar==null)avatar=e.x.avatar=e.x.asset("vi/avatar.png");
    c.save();c.translate(LEFT,88);
    Path circle=new Path();circle.addCircle(90,90,90,Path.Direction.CW);c.clipPath(circle);
-   e.x.crop(c,avatar,180,180,paint);c.restore();
+   paint.setAlpha(255);e.x.crop(c,avatar,180,180,paint);c.restore();
    label(e.x.nickname(),302,show?165:199,62,ink,e.a.strong,false,698);
   }
   if(show){

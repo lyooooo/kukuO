@@ -2,7 +2,7 @@
 import sqlite3, re, pathlib
 db = sqlite3.connect(':memory:')
 src = pathlib.Path('src/Store.java').read_text()
-for sql in re.findall(r'db.execSQL\("(CREATE [^"]+)"',src):
+for sql in re.findall(r'db.execSQL\("((?:CREATE |ALTER TABLE annotation )[^"]+)"',src):
     db.execute(sql)
 db.execute("ALTER TABLE item ADD COLUMN hidden INTEGER DEFAULT 0")
 db.executemany("insert into item(id,doc,folder) values(?,?,?)",((i,str(i),str(i%40)) for i in range(1,100001)))

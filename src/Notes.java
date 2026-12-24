@@ -185,7 +185,7 @@ class Notes {
   }
   void longPart(String t,int start,int end){
    while(start<end){
-    int stop=Math.min(end,start+78);
+    int stop=Math.min(end,start+150);
     if(stop<end){
      for(int j=stop;j>start+24;j--)if("，；、,:; ".indexOf(t.charAt(j-1))>=0){stop=j;break;}
      if(Character.isLowSurrogate(t.charAt(stop)))stop--;
@@ -209,7 +209,7 @@ class Notes {
     if(!comment)keep.append(t.substring(start));t=keep.toString().trim();
    }
    String item=listItem(t);
-   if(items.length()>0&&(item==null||items.length()+item.length()>178||itemCount>=10)){
+   if(items.length()>0&&(item==null||items.length()+item.length()>178||itemCount>=18)){
     pool.offer(items.toString(),true);items.setLength(0);itemCount=0;
    }
    if(item!=null){
@@ -229,7 +229,7 @@ class Notes {
    if(!p.isEmpty()){
     if(paragraph.length()>0)paragraph.append(' ');
     paragraph.append(p);
-    if(p.length()<=100)pool.offer(p,SENTENCE.matcher(p).find());
+    if(p.length()<=178)pool.offer(p,SENTENCE.matcher(p).find());
    }
   }
   if(paragraph.length()>0)pool.paragraph(paragraph.toString());

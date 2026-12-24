@@ -161,7 +161,7 @@ final class Exclusions extends BaseAdapter {
  }
  void back(){
   if(selected.equals(store.excluded)){a.prefsPage();return;}
-  new AlertDialog.Builder(a).setTitle("保存排除设置？").setNegativeButton("放弃更改",(d,i)->a.prefsPage())
+  new ViAlert(a).setTitle("保存排除设置？").setNegativeButton("放弃更改",(d,i)->a.prefsPage())
     .setNeutralButton("继续编辑",null).setPositiveButton("保存",(d,i)->commit()).show();
  }
  void commit(){

@@ -71,10 +71,10 @@ final class Experience {
  View avatar(){
   if(avatar==null)avatar=asset("vi/avatar.png");
   return new View(a){
-   final Paint p=new Paint(3);final Path circle=new Path();
+   final Paint bitmapPaint=new Paint(3),p=new Paint(3);final Path circle=new Path();
    protected void onDraw(Canvas c){
     float r=getWidth()/2f;circle.reset();circle.addCircle(r,r,r,Path.Direction.CW);
-    c.save();c.clipPath(circle);crop(c,avatar,getWidth(),getHeight(),p);c.restore();
+    c.save();c.clipPath(circle);crop(c,avatar,getWidth(),getHeight(),bitmapPaint);c.restore();
     p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(dp(1));p.setColor(0x99ffffff);c.drawCircle(r,r,r-.5f*dp(1),p);
    }
   };
@@ -103,7 +103,7 @@ final class Experience {
   Glyph glyph=new Glyph(kind,color,a.dark);
   View v=new View(a){
    protected void onSizeChanged(int w,int h,int ow,int oh){
-    int size=Math.min(Math.min(w,h),dp(kind.equals("arrow")?17:kind.equals("close")||kind.equals("down")?20:kind.equals("plus")?27:24));
+    int size=Math.min(Math.min(w,h),dp(kind.equals("forward")?21:kind.equals("arrow")?17:kind.equals("close")||kind.equals("down")?20:kind.equals("plus")?27:24));
     int x=(w-size)/2,y=(h-size)/2;glyph.setBounds(x,y,x+size,y+size);
    }
    protected void onDraw(Canvas c){glyph.setState(getDrawableState());glyph.draw(c);}
@@ -166,29 +166,57 @@ final class Experience {
   if(r.cover==null)option(b,"edit","编辑封面","仅此篇",()->{dismiss();a.covers.editNote(r);});
   cancel(b);present(b,false);
  }
- void transfer(Comment c){
-  LinearLayout box=sheet("加入笔记");
-  put(box,text(a.external()?"复制批注后，将在 Obsidian 中打开原文。你可以粘贴到合适的位置。":"只读保护已开启，无法跳转到 Obsidian。你可以先复制批注，稍后自行粘贴。",14,a.GRAY,false));a.space(box,14);
-  TextView quote=text(c.text,16,a.BLACK,false);pad(quote,13,14);round(quote,12);ell(quote,7);put(box,quote);
-  a.space(box,12);put(box,source(c,false));a.space(box,16);
-  add(box,button(a.external()?"复制并打开原文":"复制批注",()->{
-   try{
-    ClipboardManager cb=(ClipboardManager)a.getSystemService(Context.CLIPBOARD_SERVICE);
-    ClipData data=ClipData.newPlainText("kukuO 批注",c.text);
-    android.os.PersistableBundle opts=new android.os.PersistableBundle();opts.putBoolean("android.content.extra.IS_SENSITIVE",true);data.getDescription().setExtras(opts);
-    cb.setPrimaryClip(data);
-   }catch(RuntimeException e){a.toast("复制失败，请重试");return;}
-   dismiss();if(Build.VERSION.SDK_INT<33)a.toast("批注已复制");if(a.external())a.openOriginal(c.row);
-  }),MATCH_PARENT,46);
-  cancel(box);present(box,false);
+ void copy(Comment c,String text,boolean open){
+  if(text==null||text.isEmpty()){a.toast("批注已删除");return;}
+  try{
+   ClipboardManager cb=(ClipboardManager)a.getSystemService(Context.CLIPBOARD_SERVICE);
+   ClipData data=ClipData.newPlainText("kukuO 批注",text);
+   PersistableBundle opts=new PersistableBundle();opts.putBoolean("android.content.extra.IS_SENSITIVE",true);data.getDescription().setExtras(opts);
+   cb.setPrimaryClip(data);
+  }catch(RuntimeException e){a.toast("复制失败，请尝试单条复制");return;}
+  dismiss();
+  if(!open){if(Build.VERSION.SDK_INT<33)a.toast("批注已复制");return;}
+  if(!a.external()){a.toast("已复制 · 当前库未开启 Obsidian 跳转");return;}
+  boolean hint=!a.prefs.getBoolean("forwardHint",false);
+  if(hint)a.prefs.edit().putBoolean("forwardHint",true).apply();
+  a.toast(hint?"已复制 · 长按转发可带入整组":"已复制，到原文中粘贴");a.openOriginal(c.row);
  }
- void compose(Row r,Comment c,Runnable changed){
+ void transfer(Comment c){copy(c,c.text,true);}
+ void merge(Comment c,boolean open){
+  Store s=a.store;View owner=a.root;Dialog current=dialog;
+  a.io.execute(()->{
+   try{
+    String result=s.merged(c);
+    a.runOnUiThread(()->{if(owner==a.root&&s==a.store&&dialog==current&&a.active)copy(c,result,open);});
+   }catch(RuntimeException e){a.runOnUiThread(()->a.toast("无法合并，请尝试单条复制"));}
+  });
+ }
+ View forward(Comment c){
+  View button=icon("forward",a.GRAY,"转发批注",()->transfer(c));
+  if(Build.VERSION.SDK_INT>=30)button.setStateDescription("单击复制并打开原文，长按处理整组");
+  button.setOnLongClickListener(v->{
+   Store s=a.store;View owner=a.root;
+   a.io.execute(()->{
+    int n=s.groupCount(c);
+    a.runOnUiThread(()->{
+     if(a.root!=owner||a.store!=s||!a.active)return;
+     LinearLayout b=sheet(n>1?"整组批注 · "+n+" 条":"批注");
+     if(a.external())option(b,"forward",n>1?"整组带到 Obsidian":"带到 Obsidian","",()->{if(n>1)merge(c,true);else transfer(c);});
+     option(b,"note",n>1?"合并复制":"复制文字","",()->{if(n>1)merge(c,false);else copy(c,c.text,false);});
+     cancel(b);present(b,false);
+    });
+   });return true;
+  });
+  return button;
+ }
+ void compose(Row r,Comment c,Runnable changed){compose(r,c,null,changed);}
+ void compose(Row r,Comment c,Comment reply,Runnable changed){
   Store store=a.store;LinearLayout box=sheet(""),top=row();EditText input=new EditText(a);
   input.setTextColor(a.BLACK);input.setHintTextColor(a.GRAY);input.setTextSize(16);input.setHint("写下此刻的想法…");input.setBackground(a.bg(a.BG,14));pad(input,14,12);input.setGravity(Gravity.TOP|Gravity.START);
   input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE);input.setMinLines(4);input.setMaxLines(8);
-  add(top,act("取消",15,a.GRAY,this::dismiss),60,46);add(top,a.txt(c==null?"写批注":"编辑批注",17,a.BLACK,true),0,46);
+  add(top,act("取消",15,a.GRAY,this::dismiss),60,46);add(top,a.txt(reply!=null?"回复批注":c==null?"写批注":"编辑批注",17,a.BLACK,true),0,46);
   TextView submit=button(c==null?"发送":"保存修改",()->{});add(top,submit,88,40);put(box,top);
-  TextView title=label("《"+r.title+"》");ell(title,1);add(box,title,MATCH_PARENT,40);put(box,input);
+  TextView title=label(reply==null?"《"+r.title+"》":"回复 · "+reply.text);ell(title,1);add(box,title,MATCH_PARENT,40);put(box,input);
   TextView count=label("");count.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);add(box,count,MATCH_PARENT,32);
   input.addTextChangedListener(new Watch(){
    public void afterTextChanged(Editable e){boolean on=!e.toString().trim().isEmpty();submit.setEnabled(on);submit.setAlpha(on?1:.45f);count.setText(e.length()+" 字");}
@@ -196,7 +224,7 @@ final class Experience {
   input.setText(c==null?"":c.text);input.setSelection(input.length());
   submit.setOnClickListener(v->{
    String value=input.getText().toString().trim();if(value.isEmpty())return;
-   submit.setEnabled(false);write(()->store.writeComment(r.id,c==null?0:c.id,value),changed,submit);
+   submit.setEnabled(false);write(()->{if(reply==null)store.writeComment(r.id,c==null?0:c.id,value);else store.reply(reply,value);},changed,submit);
   });
   present(box,true);input.requestFocus();
  }
@@ -215,11 +243,21 @@ final class Experience {
  }
  void options(Comment c,Runnable changed){
   Store store=a.store;LinearLayout b=sheet("批注操作");
+  option(b,"note","复制文字","",()->copy(c,c.text,false));
   option(b,"edit","编辑批注","",()->compose(c.row,c,changed));
-  option(b,"plus","加入笔记","",()->transfer(c));
   option(b,"trash","删除批注","",()->{
-   dismiss();new AlertDialog.Builder(a).setTitle("删除这条批注？").setMessage("删除后无法恢复，不影响原笔记。")
-    .setNegativeButton("取消",null).setPositiveButton("删除",(d,i)->write(()->store.removeComment(c),changed,null)).show();
+   dismiss();View owner=a.root;
+   a.io.execute(()->{
+    int n=c.id==c.root?store.groupCount(c):1;
+    a.runOnUiThread(()->{
+     if(a.root!=owner||a.store!=store)return;
+     ViAlert confirm=new ViAlert(a);
+     confirm.setTitle("删除这条批注？").setMessage(n>1?"仅删除主批注会保留回复。删除整组将清除全部 "+n+" 条批注和相关喜欢，无法撤销。":"删除后无法恢复，不影响原笔记。")
+      .setNegativeButton("取消",null).setPositiveButton(n>1?"仅删除这条":"删除",(d,i)->write(()->store.removeComment(c),changed,null));
+     if(n>1)confirm.setNeutralButton("删除整组",(d,i)->write(()->store.deleteGroup(c),changed,null));
+     confirm.show();
+    });
+   });
   });cancel(b);present(b,false);
  }
  LinearLayout source(Comment c,boolean click){
@@ -233,21 +271,20 @@ final class Experience {
   return d+(c.edited>0?" · 已编辑":"");
  }
  void locate(Comment c){a.detail(c.row,c.id);}
- View comment(Comment c,boolean summary,Runnable changed){
-  LinearLayout outer=row();outer.setGravity(Gravity.TOP);pad(outer,0,6);
-  if(!summary){add(outer,avatar(),34,34);a.spaceHorizontal(outer,10);}
+ View comment(Comment c,String quote,Runnable changed){
+  boolean child=c.id!=c.root;
+  LinearLayout outer=row();outer.setGravity(Gravity.TOP);pad(outer,0,3);
+  if(!child){FrameLayout photo=new FrameLayout(a);photo.addView(avatar(),new FrameLayout.LayoutParams(dp(34),dp(34),Gravity.CENTER));add(outer,photo,34,48);a.spaceHorizontal(outer,10);}
   LinearLayout body=col(),top=row();add(outer,body,0,WRAP_CONTENT);
-  add(top,label(summary?time(c):nickname()),0,WRAP_CONTENT);add(top,icon("more",a.GRAY,"批注选项",()->options(c,changed)),44,44);add(top,commentHeart(c),44,44);put(body,top);
-  TextView content=text(c.text,15,a.BLACK,false);content.setLineSpacing(dp(2),1.08f);
-  if(summary){ell(content,5);content.setOnClickListener(v->locate(c));}else content.setTextIsSelectable(true);
-  put(body,content);
-  if(summary){a.space(body,10);put(body,source(c,true));}
-  LinearLayout actions=row();
-  if(!summary){TextView t=label(time(c));t.setTextSize(11);add(actions,t,0,WRAP_CONTENT);}
-  TextView edit=inline(act("编辑",13,a.GRAY,()->compose(c.row,c,changed)),"edit",16);
-  edit.setMinimumWidth(dp(60));add(actions,edit,WRAP_CONTENT,44);
-  if(summary)add(actions,new View(a),0,1);
-  add(actions,inline(act("加入笔记",13,a.RED,()->transfer(c)),"plus",16),WRAP_CONTENT,44);put(body,actions);line(body);outer.setTag(c.id);
+  String stamp=time(c);
+  if(c.created!=0&&android.text.format.DateUtils.isToday(c.created))stamp=(child?"":"今天 ")+stamp.substring(11);
+  TextView info=label((child?"":nickname()+"  ")+stamp);ell(info,2);add(top,info,0,WRAP_CONTENT);
+  add(top,commentHeart(c),48,48);add(top,forward(c),48,48);put(body,top);
+  if(quote!=null){TextView ref=label("↳ "+quote);ell(ref,1);put(body,ref);}
+  TextView content=text(c.text,16,a.BLACK,false);content.setLineSpacing(dp(2),1.08f);content.setMinimumHeight(dp(36));
+  content.setOnClickListener(v->compose(c.row,null,c,changed));
+  content.setOnLongClickListener(v->{options(c,changed);return true;});
+  put(body,content);outer.setTag(c.id);
   return outer;
  }
  class Discussion {
@@ -268,26 +305,52 @@ final class Experience {
    });
   }
   void writeNew(){compose(r,null,()->{target=0;jump=true;refresh();});}
+  final Set<Long> expanded=new HashSet<>();
+  int generation;
   void refresh(){
-   long id=target;int size=take;
+   long id=target;int size=take,ticket=++generation;
+   Set<Long> open=new HashSet<>(expanded);
    a.io.execute(()->{
     long count=s.commentCount(r.id);
-    List<Comment> list=s.comments(r.id,"",false,size);
-    if(id!=0&&list.stream().noneMatch(c->c.id==id)){
-     try(Cursor cur=s.db.rawQuery(COMMENT_QUERY+" AND a.cid=? AND a.note=?",new String[]{""+id,""+r.id})){
-      if(cur.moveToFirst())list.add(0,new Comment(cur));
-     }
-    }
+    List<Comment> list=s.threads(r.id,false,size+1,id,open);
     a.runOnUiThread(()->{
-     if(a.root!=owner)return;
+     if(a.root!=owner||ticket!=generation)return;
      box.removeAllViews();line(box);badge.setText(""+count);
      add(box,text("共 "+count+" 条批注",15,a.BLACK,true),MATCH_PARENT,48);
      if(count==0)add(box,act("写下第一条批注…",15,a.GRAY,this::writeNew),MATCH_PARENT,54);
+     int idx=0;
      for(Comment c:list){
-      View item=comment(c,false,this::refresh);put(box,item);
-      if(c.id==id&&jump){item.setBackground(a.bg(a.soft,10));item.postDelayed(()->item.setBackground(null),2400);}
+      if(idx++>=size&&id!=c.id&&c.children.stream().noneMatch(k->k.id==id))continue;
+      boolean missing=c.id!=c.root;
+      if(missing)add(box,label("批注已删除"),MATCH_PARENT,40);
+      else put(box,comment(c,null,()->{expanded.add(c.root);refresh();}));
+      if(missing||!c.children.isEmpty()){
+       LinearLayout indent=row(),stack=col();indent.setPadding(dp(16),0,0,0);
+       View rule=new View(a);rule.setBackground(a.bg((a.RED&0xffffff)|0x44000000,2));add(indent,rule,2,MATCH_PARENT);
+       a.spaceHorizontal(indent,16);add(indent,stack,0,WRAP_CONTENT);put(box,indent);
+       Map<Long,String> quotes=new HashMap<>();
+       List<Comment> items=c.children;if(missing){items=new ArrayList<>(c.children);items.add(0,c);}
+       for(Comment reply:items){
+        String quote=reply.parent==c.root?null:quotes.getOrDefault(reply.parent,"批注已删除");
+        put(stack,comment(reply,quote,()->{expanded.add(c.root);refresh();}));
+        quotes.put(reply.id,reply.text);
+       }
+       if(c.open)expanded.add(c.root);
+       int extra=c.members-(missing?1:2);
+       if(extra>0){
+        TextView more=act(c.open?"收起回复  ︿":"展开另外 "+extra+" 条回复  ﹀",13,a.RED,()->{
+         target=0;jump=false;if(c.open)expanded.remove(c.root);else expanded.add(c.root);refresh();
+        });
+        more.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);add(stack,more,MATCH_PARENT,44);
+       }
+      }
+      a.space(box,10);line(box);
      }
-     if(count>list.size())add(box,act("查看更多批注",14,a.GRAY,()->{take+=24;refresh();}),MATCH_PARENT,46);
+     if(id!=0&&jump){
+      View item=box.findViewWithTag(Long.valueOf(id));
+      if(item!=null){item.setBackground(a.bg(a.soft,10));item.postDelayed(()->item.setBackground(null),2400);}
+     }
+     if(list.size()>size)add(box,act("查看更多批注",14,a.GRAY,()->{take+=24;refresh();}),MATCH_PARENT,46);
      if(jump)position();
     });
    });
@@ -412,8 +475,8 @@ final class Experience {
    TextView from=inline(label(r.title),"chat",15);ell(from,1);put(info,from);
   }
   add(card,info,0,WRAP_CONTENT);
-  if(!note)add(card,icon("more",a.GRAY,"批注选项",()->options(c,this::refreshMine)),42,44);
-  add(card,note?a.heart(r,this::refreshMine):commentHeart(c),44,48);
+  add(card,note?a.heart(r,this::refreshMine):commentHeart(c),48,48);
+  if(!note){add(card,forward(c),48,48);card.setOnLongClickListener(v->{options(c,this::refreshMine);return true;});}
   card.setOnClickListener(v->{if(note)a.detail(r);else locate(c);});
   put(box,card);line(box);return box;
  }
@@ -628,7 +691,7 @@ final class Experience {
   void options(Shelf group){
    LinearLayout b=sheet(group.name);
    option(b,"edit","重命名","",()->rename(group));
-   option(b,"trash","删除分组","",()->new AlertDialog.Builder(a).setTitle("删除这个分组？")
+   option(b,"trash","删除分组","",()->new ViAlert(a).setTitle("删除这个分组？")
     .setMessage("组内笔记将移到「未分组」，保留收藏和原笔记。")
     .setNegativeButton("取消",null).setPositiveButton("删除",(d,i)->{
      dismiss();a.io.execute(()->{
@@ -642,7 +705,7 @@ final class Experience {
    EditText input=new EditText(a);input.setSingleLine();input.setHint("分组名称");input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(32)});
    if(group!=null){input.setText(group.name);input.selectAll();}
    LinearLayout wrap=col();pad(wrap,20,6);put(wrap,input);
-   AlertDialog d=new AlertDialog.Builder(a).setTitle(group==null?"新建分组":"重命名分组").setView(wrap)
+   AlertDialog d=new ViAlert(a).setTitle(group==null?"新建分组":"重命名分组").setView(wrap)
     .setPositiveButton(note==null?"保存":"新建分组并收藏",null).setNegativeButton("取消",null).show();
    d.getButton(-1).setOnClickListener(v->{
     String name=input.getText().toString().trim();
@@ -672,7 +735,7 @@ final class Experience {
   now.add(Calendar.DAY_OF_YEAR,-1);String yesterday=date.format(now.getTime());
   String prior=null;long last=0;LinearLayout group=null;
   for(Comment c:entries){
-   Date instant=new Date(c.created);String key=c.created==0?"":date.format(instant);
+   Date instant=new Date(c.latest);String key=c.latest==0?"":date.format(instant);
    boolean anotherDay=!key.equals(prior);
    if(anotherDay){
     String caption=key.isEmpty()?"旧版批注":key.equals(today)?"今天":key.equals(yesterday)?"昨天":
@@ -710,12 +773,8 @@ final class Experience {
    LinearLayout tools=row();
    String time=(key.isEmpty()?"":clock.format(instant))+(c.edited==0?"":key.isEmpty()?"已编辑":" · 已编辑");
    TextView stamp=text(time,12,a.GRAY,false);ell(stamp,2);add(tools,stamp,0,WRAP_CONTENT);
-   TextView edit=inline(act("编辑",13,a.GRAY,()->compose(c.row,c,this::refreshMine)),"edit",16);
-   add(tools,edit,60,44);
-   if(a.getResources().getConfiguration().screenWidthDp>=360&&a.getResources().getConfiguration().fontScale<=1.15f)
-    add(tools,inline(act("加入笔记",13,a.RED,()->transfer(c)),"plus",16),86,44);
-   add(tools,icon("more",a.GRAY,"批注选项",()->options(c,this::refreshMine)),44,44);
-   add(tools,commentHeart(c),44,44);put(entry,tools);put(group,entry);
+   if(c.members>1)stamp.setText(time+" · 共 "+c.members+" 条");
+   add(tools,commentHeart(c),48,48);add(tools,forward(c),48,48);put(entry,tools);put(group,entry);
    last=c.row.id;prior=key;
   }
   a.space(list,14);
@@ -736,8 +795,8 @@ final class Experience {
   if(which==0){scroll.setFillViewport(true);list.setBackgroundColor(a.BG);body.setBackgroundColor(a.BG);}
   int size=limit,scope=likeScope;long group=shelfId;boolean asc=oldest;
   a.io.execute(()->{
-   long total=s.count(),comments=s.commentCount(0),lost=s.missingCount();int followed=s.follows().size()+s.tagCounts(true).size();
-   List<Comment> cs=which==0?s.comments(0,"",asc,size):which==1?s.likes(scope,size+1):Collections.emptyList();
+   long total=s.count(),comments=s.commentCount(0),lost=s.missingCount(which==0?COMMENT:which==1?HEART:STAR);int followed=s.follows().size()+s.tagCounts(true).size();
+   List<Comment> cs=which==0?s.threads(0,asc,size+1,0,Collections.emptySet()):which==1?s.likes(scope,size+1):Collections.emptyList();
    List<Shelf> groups=which==2?s.shelves():Collections.emptyList();
    List<Row> rows=which==2?s.savedNotes(group,size+1):Collections.emptyList();
    Map<Long,Row> previews=new LinkedHashMap<>();
@@ -753,10 +812,10 @@ final class Experience {
     if(lost>0){a.space(list,8);recoveryHint(list,lost);}
     if(which!=0)filterBar(list,groups,which==1);
     if(which==2)cards(list,rows.subList(0,Math.min(size,rows.size())),true);
-    else if(which==0)journal(list,cs,previews);
+    else if(which==0)journal(list,cs.subList(0,Math.min(size,cs.size())),previews);
     else for(Comment c:cs.subList(0,Math.min(size,cs.size())))put(list,likedItem(c,previews.get(c.row.id)));
     if(rows.isEmpty()&&cs.isEmpty())add(list,a.txt(which==0?"还没有批注，写点什么吧":which==1?(scope==2?"还没有喜欢的批注":scope==1?"还没有喜欢的笔记":"点亮爱心，留下喜欢的笔记和批注"):"点亮星标，把笔记收进收藏夹",14,a.GRAY,false),MATCH_PARENT,136);
-    if(which==0?comments>size:which==1?cs.size()>size:rows.size()>size)add(list,act("查看更多",15,a.GRAY,()->{profileY=scroll.getScrollY();limit+=24;profile(which,false);}),MATCH_PARENT,54);
+    if(which!=2?cs.size()>size:rows.size()>size)add(list,act("查看更多",15,a.GRAY,()->{profileY=scroll.getScrollY();limit+=24;profile(which,false);}),MATCH_PARENT,54);
     scroll.post(()->scroll.scrollTo(0,profileY));
    });
   });
@@ -938,7 +997,7 @@ final class Experience {
   List<String> history=history();
   if(!history.isEmpty()){
    LinearLayout top=row();add(top,text("搜索历史",16,a.BLACK,true),0,46);
-   add(top,act("清空",13,a.GRAY,()->new AlertDialog.Builder(a).setTitle("清空搜索历史？").setNegativeButton("取消",null).setPositiveButton("清空",(d,i)->{a.prefs.edit().remove(a.key+"-queries").apply();loadResults();}).show()),48,46);put(b,top);
+   add(top,act("清空",13,a.GRAY,()->new ViAlert(a).setTitle("清空搜索历史？").setNegativeButton("取消",null).setPositiveButton("清空",(d,i)->{a.prefs.edit().remove(a.key+"-queries").apply();loadResults();}).show()),48,46);put(b,top);
    LinearLayout chips=null;
    for(int i=0;i<history.size();i++){
     if(i%3==0){chips=row();put(b,chips);a.space(b,7);}
@@ -1121,6 +1180,7 @@ final class Experience {
  static final int RELINK=14;
  Recovery recovery;
  void openRecovery(){
+  if(pendingClear!=null){a.toast("已有清除任务，请稍候");return;}
   if(a.screen==ME)profileY=profileScroll.getScrollY();
   recovery=new Recovery();recovery.open(null);
  }
@@ -1132,6 +1192,82 @@ final class Experience {
   add(hint,text("重新链接",14,a.RED,true),WRAP_CONTENT,40);
   add(hint,icon("arrow",a.RED,null,null),19,40);
   hint.setOnClickListener(v->openRecovery());put(parent,hint);
+ }
+ // The undo timer belongs to the active vault, not a particular list view.
+ PendingClear pendingClear;
+ final class PendingClear implements Runnable{
+  final Store owner=a.store;
+  final Removal request;
+  final LinearLayout bar=row();
+  final TextView message=text("",14,a.BLACK,true);
+  long remaining=8000,deadline;
+  boolean running;
+  PendingClear(Removal r){
+   request=r;
+   bar.setBackground(a.bg(a.WHITE,18));bar.setElevation(dp(6));pad(bar,14,4);
+   add(bar,message,0,48);add(bar,act("撤销",15,a.RED,this::undo),64,48);
+  }
+  void mount(){
+   if(running||bar.getParent()!=null)return;
+   if(recovery!=null&&recovery.busy&&a.root==recovery.page){
+    put(recovery.tools,bar);return;
+   }
+   FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(MATCH_PARENT,WRAP_CONTENT,Gravity.BOTTOM);
+   lp.setMargins(dp(14),0,dp(14),dp(a.screen==3?14:82));
+   a.host.addView(bar,lp);
+  }
+  void detach(){
+   if(bar.getParent() instanceof ViewGroup)((ViewGroup)bar.getParent()).removeView(bar);
+  }
+  void pause(){
+   a.host.removeCallbacks(this);
+   if(deadline!=0){remaining=Math.max(0,deadline-SystemClock.elapsedRealtime());deadline=0;}
+  }
+  void resume(){
+   if(running||deadline!=0||pendingClear!=this)return;
+   deadline=SystemClock.elapsedRealtime()+remaining;run();
+  }
+  public void run(){
+   if(pendingClear!=this||owner!=a.store||running||!a.active)return;
+   long left=deadline-SystemClock.elapsedRealtime();
+   if(left>0){
+    mount();message.setText((left+999)/1000+" 秒后清除 "+request.entries.size()+" 条记录");
+    a.host.postDelayed(this,Math.min(1000,left));return;
+   }
+   running=true;detach();
+   if(recovery!=null)recovery.heading.setText("正在核对笔记库…");
+   if(!a.granted(owner.tree)){finish("请重新授权笔记库后再检查");return;}
+   a.index.execute(()->{
+    String result;
+    try{
+     int count=owner.checkMissing(request);
+     result="已清除 "+count+" 条记录"+(count<request.entries.size()?"，已跳过状态变化的记录":"");
+    }catch(Exception e){result="未能完整核对笔记库，未清除记录";}
+    String feedback=result;a.runOnUiThread(()->finish(feedback));
+   });
+  }
+  void undo(){
+   if(pendingClear!=this||running)return;
+   pause();detach();pendingClear=null;
+   if(recovery!=null&&recovery.busy){
+    recovery.busy=false;recovery.list.setEnabled(true);recovery.input.setEnabled(true);
+    recovery.showTools();recovery.load(false);
+   }
+   a.toast("已撤销，记录已保留");
+  }
+  void finish(String result){
+   if(pendingClear!=this||owner!=a.store)return;
+   pendingClear=null;a.toast(result);
+   if(a.wall!=null)a.wall.dirty=true;
+   if(recovery!=null){
+    recovery.busy=false;recovery.managing=false;recovery.chosen.clear();
+    recovery.previous="";recovery.first=recovery.top=0;recovery.open(null);
+   }else if(a.screen==ME)refreshMine();
+   else if(a.screen==1&&a.wall!=null){
+    if(a.wall.linkHint!=null)a.wall.linkHint.run();
+    if(a.mode==2||a.mode==6||a.mode==7)a.wall.reload(a.wall.requestedSeed);
+   }
+  }
  }
  class Recovery{
   final Store s=a.store;
@@ -1146,6 +1282,147 @@ final class Experience {
   int first,top;
   volatile int ticket;
   boolean busy,more;
+  boolean managing,expanded;
+  final HashSet<Long> chosen=new HashSet<>();
+  LinearLayout quick,tools;
+  TextView manage,remove;
+
+  void menu(LinkNote note){
+   hideKeyboard();
+   LinearLayout box=sheet("管理本地记录");
+   TextView file=text(note.path,14,a.GRAY,false);pad(file,12,8);put(box,file);
+   option(box,"link","重新链接","",()->{dismiss();open(note);});
+   option(box,"sync","重新检查","",()->{dismiss();verify();});
+   if(note.comments>0)option(box,"chat","查看批注",note.comments+" 条",()->comments(note,0));
+   TextView clear=act("清除本地记录",15,0xffe64a61,()->{dismiss();prepare(Collections.singleton(note.id),false);});
+   add(box,clear,MATCH_PARENT,50);cancel(box);present(box,false);
+  }
+  void comments(LinkNote note,int offset){
+   LinearLayout box=sheet("批注");present(box,false);Dialog current=dialog;
+   a.io.execute(()->{
+    List<String> comments=s.missingComments(note.id,offset);
+    a.runOnUiThread(()->{
+     if(dialog!=current||a.root!=page)return;
+     if(comments.isEmpty())put(box,label("没有可显示的批注"));
+     for(String value:comments.subList(0,Math.min(16,comments.size()))){
+      TextView content=text(value,16,a.BLACK,false);pad(content,8,8);content.setTextIsSelectable(true);put(box,content);
+      TextView copy=act("复制批注",14,a.RED,()->{
+       ClipboardManager clipboard=(ClipboardManager)a.getSystemService(Context.CLIPBOARD_SERVICE);
+       ClipData clip=ClipData.newPlainText("kukuO 批注",value);
+       PersistableBundle extras=new PersistableBundle();extras.putBoolean("android.content.extra.IS_SENSITIVE",true);clip.getDescription().setExtras(extras);
+       clipboard.setPrimaryClip(clip);a.toast("批注已复制");
+      });add(box,copy,MATCH_PARENT,44);line(box);
+     }
+     if(offset>0)add(box,act("上一页",14,a.RED,()->comments(note,offset-16)),MATCH_PARENT,44);
+     if(comments.size()>16)add(box,act("下一页",14,a.RED,()->comments(note,offset+16)),MATCH_PARENT,44);
+     add(box,act("完成",15,a.BLACK,()->menu(note)),MATCH_PARENT,46);
+    });
+   });
+  }
+  void showTools(){
+   tools.removeAllViews();
+   manage.setText(managing?"取消":"管理");
+   if(!managing)return;
+   line(tools);
+   LinearLayout picks=row(),actions=row();pad(actions,14,8);
+   add(picks,act("全选",14,a.RED,()->select(0)),0,44);
+   add(picks,act("仅足迹",14,a.RED,()->select(1)),0,44);
+   add(picks,act("无批注",14,a.RED,()->select(2)),0,44);
+   add(picks,act("全不选",14,a.GRAY,()->{chosen.clear();selection();}),0,44);
+   put(tools,picks);
+   add(actions,act("重新检查",15,a.RED,()->verify()),0,46);
+   remove=act("",15,0xffe3445b,()->prepare(new HashSet<>(chosen),false));
+   remove.setBackground(a.bg(a.dark?0xff402832:0xffffeff2,22));add(actions,remove,0,46);
+   put(tools,actions);selection();
+  }
+  void selection(){
+   if(managing){
+    remove.setText("清除所选（"+chosen.size()+"）");
+    remove.setEnabled(!chosen.isEmpty());remove.setAlpha(chosen.isEmpty()?.45f:1f);
+   }
+   adapter.notifyDataSetChanged();
+  }
+  void select(int type){
+   if(busy)return;
+   String query=input.getText().toString().trim();int token=ticket;
+   a.io.execute(()->{
+    Removal found=s.removal(null,query,type==1,type==2);
+    a.runOnUiThread(()->{
+     if(a.root!=page||!managing||ticket!=token||busy)return;
+     chosen.clear();chosen.addAll(found.entries.keySet());selection();
+    });
+   });
+  }
+  void overview(int plain,boolean filtering){
+   quick.removeAllViews();quick.setVisibility(View.GONE);
+   if(old!=null||filtering||managing||plain==0)return;
+   quick.setVisibility(View.VISIBLE);
+   LinearLayout strip=row();pad(strip,12,4);strip.setBackground(a.bg(a.soft,14));
+   add(strip,tintIcon("clock"),20,40);a.spaceHorizontal(strip,8);
+   add(strip,text("失效足迹 · "+plain,15,a.BLACK,true),0,WRAP_CONTENT);
+   add(strip,act("一键清除",14,a.RED,()->prepare(null,true)),78,44);put(quick,strip);
+   add(quick,act(expanded?"收起普通足迹":"查看失效足迹（"+plain+"）",13,a.GRAY,()->{
+    expanded=!expanded;first=top=0;load(false);
+   }),MATCH_PARENT,40);
+  }
+  void prepare(Set<Long> ids,boolean plain){
+   if(busy)return;
+   hideKeyboard();busy=true;
+   a.io.execute(()->{
+    Removal request=s.removal(ids,"",plain,false);
+    a.runOnUiThread(()->{
+     if(a.root!=page)return;
+     busy=false;
+     int count=request.entries.size();
+     if(count==0){a.toast("没有符合条件的记录");load(false);return;}
+     askClear(request,plain);
+    });
+   });
+  }
+  void askClear(Removal request,boolean plain){
+   int count=request.entries.size();
+   LinearLayout box=sheet("");a.space(box,10);
+   LinearLayout title=row();
+   FrameLayout badge=new FrameLayout(a);badge.setBackground(a.bg(a.soft,14));
+   badge.addView(tintIcon(plain?"clock":"trash"),new FrameLayout.LayoutParams(dp(23),dp(23),Gravity.CENTER));
+   add(title,badge,44,44);a.spaceHorizontal(title,12);
+   TextView titleText=text(plain?"清除 "+count+" 条失效足迹？":"清除 "+count+" 篇笔记的本地记录？",18,a.BLACK,true);
+   add(title,titleText,0,WRAP_CONTENT);put(box,title);a.space(box,16);
+   LinearLayout panel=col();pad(panel,14,13);round(panel,14);
+   TextView scope=text(plain?"仅清除普通足迹和自动封面。喜欢、收藏、批注、手动封面及书签关联的记录都会保留。":
+    "将清除所选笔记的足迹、喜欢、收藏和封面设置。",15,a.BLACK,false);
+   scope.setLineSpacing(0,1.25f);put(panel,scope);
+   if(request.comments>0){a.space(panel,8);put(panel,text("同时删除 "+request.comments+" 条批注",15,a.dark?0xffff95af:0xffbd284c,true));}
+   put(box,panel);a.space(box,14);
+   TextView note=label("不修改笔记库文件。确认后 8 秒内可以撤销。");note.setLineSpacing(0,1.2f);put(box,note);
+   a.space(box,18);LinearLayout actions=row();
+   TextView cancel=act("取消",15,a.BLACK,Experience.this::dismiss);round(cancel,22);add(actions,cancel,0,48);a.spaceHorizontal(actions,12);
+   TextView clear=act(plain?"清除足迹":"清除记录",15,a.dark?0xffff95af:0xffbd284c,()->{dismiss();delay(request);});
+   clear.setBackground(a.bg(a.dark?0xff482636:0xffffedf2,22));add(actions,clear,0,48);
+   put(box,actions);a.space(box,6);present(box,false);
+  }
+  void delay(Removal request){
+   if(busy||a.root!=page||a.store!=s||pendingClear!=null)return;
+   busy=true;cancelQuery();tools.removeAllViews();list.setEnabled(false);input.setEnabled(false);quick.setVisibility(View.GONE);
+   pendingClear=new PendingClear(request);pendingClear.resume();
+  }
+  void verify(){
+   if(busy||a.root!=page||a.store!=s)return;
+   if(!a.granted(s.tree)){a.toast("请重新授权笔记库后再检查");managing=false;chosen.clear();open(null);return;}
+   hideKeyboard();cancelQuery();busy=true;tools.removeAllViews();quick.setVisibility(View.GONE);
+   heading.setText("正在核对笔记库…");input.setEnabled(false);list.setEnabled(false);
+   a.index.execute(()->{
+    String message;
+    try{
+     s.checkMissing(null);message="已重新检查笔记库";
+    }catch(Exception e){message="未能完整核对笔记库，未清除记录";}
+    String result=message;
+    a.runOnUiThread(()->{
+     if(a.root!=page||a.store!=s)return;
+     a.toast(result);busy=false;a.wall=null;a.home=null;chosen.clear();managing=false;previous="";first=top=0;open(null);
+    });
+   });
+  }
   final Runnable search=()->load(false);
   CancellationSignal pending;
   void cancelQuery(){
@@ -1154,7 +1431,9 @@ final class Experience {
    pending=null;
   }
   void back(){
-   if(busy)return;
+   if(pendingClear!=null){managing=false;old=null;}
+   else if(busy)return;
+   if(managing){managing=false;chosen.clear();showTools();load(false);return;}
    hideKeyboard();cancelQuery();
    if(from==2){a.detail(a.history.removeLast());return;}
    if(old!=null){open(null);return;}
@@ -1169,7 +1448,12 @@ final class Experience {
    old=source;notes.clear();more=false;page=col();page.setBackgroundColor(a.WHITE);
    LinearLayout bar=row();add(bar,icon("back",a.BLACK,"返回",this::back),50,52);
    add(bar,a.txt(old==null?"重新链接笔记":"选择对应笔记",18,a.BLACK,true),0,52);
-   a.spaceHorizontal(bar,50);put(page,bar);
+   manage=act("管理",15,a.RED,()->{
+    if(busy)return;
+    hideKeyboard();managing=!managing;chosen.clear();first=top=0;showTools();load(false);
+   });
+   if(old==null)add(bar,manage,56,52);else a.spaceHorizontal(bar,50);
+   put(page,bar);
    LinearLayout head=col();pad(head,16,6);put(page,head);
    if(old!=null){
     LinearLayout origin=col();pad(origin,14,12);origin.setBackground(a.bg(a.soft,14));
@@ -1183,19 +1467,22 @@ final class Experience {
    add(field,input,0,46);
    View clear=icon("close",a.GRAY,"清空搜索",()->input.setText(""));
    clear.setVisibility(input.length()==0?View.GONE:View.VISIBLE);add(field,clear,38,44);
-   put(head,field);heading=label("正在查找…");add(head,heading,MATCH_PARENT,39);
+   put(head,field);quick=col();quick.setPadding(0,dp(10),0,0);quick.setVisibility(View.GONE);put(head,quick);heading=label("正在查找…");add(head,heading,MATCH_PARENT,39);
    list=new ListView(a);list.setDivider(new ColorDrawable(a.dark?0x22ffffff:0x10000000));list.setDividerHeight(1);
    list.setAdapter(adapter);add(page,list,MATCH_PARENT,0);
    empty=a.txt("",15,a.GRAY,false);pad(empty,28,12);add(page,empty,MATCH_PARENT,0);list.setEmptyView(empty);
+   tools=col();put(page,tools);showTools();
    list.setOnItemClickListener((p,v,i,id)->{
     if(busy)return;
     if(i==notes.size()){load(true);return;}
-    LinkNote n=notes.get(i);if(old==null)open(n);else confirm(n);
+    LinkNote n=notes.get(i);
+    if(managing){if(!chosen.add(n.id))chosen.remove(n.id);selection();}
+    else if(old==null)open(n);else confirm(n);
    });
    input.setOnEditorActionListener((v,id,event)->{hideKeyboard();return true;});
    input.addTextChangedListener(new Watch(){public void afterTextChanged(Editable e){
     clear.setVisibility(e.length()==0?View.GONE:View.VISIBLE);
-    cancelQuery();first=top=0;a.host.postDelayed(search,180);
+    cancelQuery();first=top=0;if(managing){chosen.clear();selection();}a.host.postDelayed(search,180);
    }});
    a.show(page,RELINK);load(false);
   }
@@ -1214,24 +1501,36 @@ final class Experience {
     LinearLayout words=col();
     if(!n.reason.isEmpty()){put(words,text(n.reason,12,a.RED,true));a.space(words,4);}
     describe(words,n,1);add(item,words,0,WRAP_CONTENT);a.spaceHorizontal(item,8);
-    add(item,icon("arrow",a.GRAY,null,null),22,42);return item;
+    if(managing){
+     boolean selected=chosen.contains(n.id);
+     TextView mark=a.txt(selected?"✓":"",16,a.WHITE,true);
+     GradientDrawable circle=a.bg(selected?a.RED:a.WHITE,16);circle.setStroke(dp(1),selected?a.RED:a.GRAY);
+     mark.setBackground(circle);mark.setContentDescription(selected?"已选择":"未选择");add(item,mark,25,25);
+    }else if(old==null){
+     View moreIcon=icon("more",a.GRAY,"管理 "+n.name(),()->{if(!busy)menu(n);});
+     moreIcon.setFocusable(false);add(item,moreIcon,46,46);
+    }else add(item,icon("arrow",a.GRAY,null,null),22,42);
+    return item;
    }
   };
   void load(boolean append){
    if(a.root!=page||a.store!=s||busy)return;
    cancelQuery();CancellationSignal stop=pending=new CancellationSignal();
    int t=ticket,offset=append?notes.size():0;String q=input.getText().toString().trim();
-   LinkNote source=old;
+   LinkNote source=old;boolean all=expanded||managing||!q.isEmpty();
    a.io.execute(()->{
     if(ticket!=t)return;
     List<LinkNote> found;
-    try{found=s.linkChoices(source,q,offset,stop);}catch(OperationCanceledException canceled){return;}
+    int plain=source==null&&!append&&q.isEmpty()?s.plainCount():0;
+    try{found=s.linkChoices(source,q,offset,stop,all);}catch(OperationCanceledException canceled){return;}
     a.runOnUiThread(()->{
      if(ticket!=t||a.root!=page||a.store!=s)return;
      if(!append)notes.clear();more=found.size()>LINK_PAGE;
      notes.addAll(found.subList(0,Math.min(LINK_PAGE,found.size())));
-     heading.setText(!q.isEmpty()?"搜索结果":source==null?"未找到原文件的本地记录":"可能是原笔记 · 按匹配程度排列");
+     if(!append)overview(plain,!q.isEmpty());
+     heading.setText(!q.isEmpty()?"搜索结果":source!=null?"可能是原笔记 · 按匹配程度排列":all?"全部失效记录":"待重新链接");
      empty.setText(!q.isEmpty()?"没有找到匹配的笔记，试试其他关键词":source==null?"没有待链接的记录\n\n刚移动过文件？请在设置中重新扫描笔记库。":"当前库没有可选笔记");
+     if(plain>0&&!all&&notes.isEmpty()){heading.setText("");empty.setText("没有其他待处理记录");}
      adapter.notifyDataSetChanged();
      if(!append)list.setSelectionFromTop(source==null?first:0,source==null?top:0);
     });
@@ -1318,7 +1617,7 @@ final class Experience {
   void change(){
    EditText input=new EditText(a);input.setInputType(InputType.TYPE_CLASS_NUMBER);input.setText(""+min);input.selectAll();
    LinearLayout wrap=col();pad(wrap,22,6);put(wrap,input);
-   AlertDialog d=new AlertDialog.Builder(a).setTitle("最低笔记数").setMessage("每个分类至少 2 篇，默认 1000 篇。").setView(wrap)
+   AlertDialog d=new ViAlert(a).setTitle("最低笔记数").setMessage("每个分类至少 2 篇，默认 1000 篇。").setView(wrap)
     .setNeutralButton("用默认值",(v,i)->{min=Interests.DEFAULT;save();refresh();})
     .setPositiveButton("确定",null).setNegativeButton("取消",null).show();
    d.getButton(-1).setOnClickListener(v->{
@@ -1328,7 +1627,7 @@ final class Experience {
    });
   }
   void restore(){
-   new AlertDialog.Builder(a).setTitle("重置本库推荐偏好？").setMessage("文件夹和标签全部恢复默认推荐，门槛恢复为 1000 篇。")
+   new ViAlert(a).setTitle("重置本库推荐偏好？").setMessage("文件夹和标签全部恢复默认推荐，门槛恢复为 1000 篇。")
     .setNegativeButton("取消",null).setPositiveButton("重置",(v,i)->{rules.clear();min=Interests.DEFAULT;save();refresh();}).show();
   }
   void render(){
@@ -1424,12 +1723,13 @@ final class Experience {
   put(title,label("只读访问"));add(vault,title,0,WRAP_CONTENT);
   TextView change=act("切换笔记库",14,a.RED,()->a.libraries.show(false));add(vault,change,92,48);put(library,vault);
   option(library,"book","管理笔记库",Math.max(1,a.libraries.entries.size())+" 个库",()->a.libraries.show(true));
+  option(library,"clock","足迹",a.store.trails.summary(),()->new TrailPage(a,false).open());
   option(library,"sort","推荐偏好","满 "+Interests.threshold(a.store)+" 篇",()->new InterestPage().open());
   option(library,"folder","排除文件夹",a.store.excluded.isEmpty()?"未排除":a.store.excluded.size()+" 个",a::openExclusions);
   String stamp=a.store.last==0?"":new SimpleDateFormat("MM-dd HH:mm",Locale.ROOT).format(new Date(a.store.last));
   option(library,"sync","重新扫描笔记库",a.scanning?"扫描中…":stamp.isEmpty()?"":"上次 "+stamp,()->{
    if(a.scanning){a.toast("正在扫描笔记库");return;}
-   new AlertDialog.Builder(a).setTitle("重新扫描笔记库？").setMessage("会重新读取笔记并更新本地索引。大型笔记库可能需要一些时间。").setNegativeButton("取消",null).setPositiveButton("开始扫描",(d,i)->{a.scan(true);preferences();}).show();
+   new ViAlert(a).setTitle("重新扫描笔记库？").setMessage("会重新读取笔记并更新本地索引。大型笔记库可能需要一些时间。").setNegativeButton("取消",null).setPositiveButton("开始扫描",(d,i)->{a.scan(true);preferences();}).show();
   });
   option(library,"link","重新链接笔记","",this::openRecovery);
   LinearLayout sources=group(body,"话题来源");
@@ -1438,7 +1738,7 @@ final class Experience {
   LinearLayout look=group(body,"外观");Vault v=a.store.vault;
   String style=a.preference()==0?" · "+(v.missing?(v.cached?"已缓存":"配置不可用"):v.style.isEmpty()?"默认":v.style):"";
   option(look,"theme","主题",a.themes[a.preference()]+style,a::themeDialog);
-  option(look,"art","文字封面",a.covers.active.size()+" 套已启用",a.covers::list);
+  option(look,"art","文字封面",a.covers.unified?"统一 · "+Covers.rangeText(a.covers.minLines,a.covers.maxLines):a.covers.active.size()+" 套已启用",a.covers::list);
   LinearLayout notice=row(),desc=col();pad(notice,15,12);
   put(desc,text("关注更新提醒",15,a.BLACK,false));a.space(desc,4);
   put(desc,label("打开关注对象后，同篇笔记的提醒会一并清除。关闭将清空所有库的提醒。"));
@@ -1470,7 +1770,7 @@ final class Experience {
   access.setContentDescription("跳转到 Obsidian，"+(a.external()?"已开启":"已关闭"));
   access.setOnClickListener(vv->{
    boolean enable=!a.external();
-   new AlertDialog.Builder(a).setTitle(enable?"允许跳转到 Obsidian？":"关闭 Obsidian 联动？")
+   new ViAlert(a).setTitle(enable?"允许跳转到 Obsidian？":"关闭 Obsidian 联动？")
     .setMessage(enable?"仅对当前库生效。打开原文可能更新工作区。底部「＋」经确认后可由 Obsidian 打开或新建笔记。":"关闭后，底部「＋」与打开原文将停用。批注仍可复制，已选方式会保留。")
     .setNegativeButton("取消",null).setPositiveButton(enable?"允许":"关闭",(d,i)->{
      if(a.store!=owner)return;
@@ -1531,14 +1831,14 @@ final class Experience {
  void licenses(){
   String[] names={"kukuO · MITNC-1.0","Markdown-it","Mermaid","KaTeX","ZXing","Resource Han Rounded","Nunito","KukuExcerpt · Noto Serif"};
   String[] files={"kukuO-LICENSE.txt","markdown-it-LICENSE.txt","mermaid-LICENSE.txt","katex-LICENSE.txt","zxing-notice.txt zxing-license.txt","vi/LICENSE.md vi/OFL-License.txt","vi/nunito-OFL.txt","vi/Serif-OFL.txt"};
-  new AlertDialog.Builder(a).setTitle("开源许可").setItems(names,(picker,i)->{
+  new ViAlert(a).setTitle("开源许可").setItems(names,(picker,i)->{
    StringBuilder value=new StringBuilder();
    for(String path:files[i].split(" ")){
     try(BufferedReader in=new BufferedReader(new InputStreamReader(a.getAssets().open(path),"UTF-8"))){
      String line;while((line=in.readLine())!=null)value.append(line).append('\n');
     }catch(IOException ex){a.toast("无法读取许可文件");return;}
    }
-   new AlertDialog.Builder(a).setTitle(names[i]).setMessage(value).setPositiveButton("知道了",null).show();
+   new ViAlert(a).setTitle(names[i]).setMessage(value).setPositiveButton("知道了",null).show();
   }).setNegativeButton("返回",null).show();
  }
  void quickOptions(){
@@ -1565,7 +1865,7 @@ final class Experience {
  }
  void unlockUrl(){
   Store owner=a.store;
-  new AlertDialog.Builder(a).setTitle("解锁自定义 URL？").setMessage(Main.URL_WARNING)
+  new ViAlert(a).setTitle("解锁自定义 URL？").setMessage(Main.URL_WARNING)
    .setNegativeButton("取消",null).setPositiveButton("确认解锁",(d,i)->{
     if(owner==a.store&&a.screen==3)customEditor(owner);
    }).show();
@@ -1625,7 +1925,7 @@ final class Experience {
     catch(ActivityNotFoundException e){a.toast("没有可用的图片选择器");}
    });
    if(Portrait.file(a,a.key,face).isFile())option(b,"sync","恢复默认"+title,"",()->{
-    new AlertDialog.Builder(a).setTitle("恢复默认"+title+"？").setNegativeButton("取消",null).setPositiveButton("恢复",(d,i)->savePortrait(face,null)).show();
+    new ViAlert(a).setTitle("恢复默认"+title+"？").setNegativeButton("取消",null).setPositiveButton("恢复",(d,i)->savePortrait(face,null)).show();
    });
   }
   a.space(b,12);add(b,button("完成",this::dismiss),MATCH_PARENT,46);present(b,false);
@@ -1827,7 +2127,7 @@ final class Experience {
       LinearLayout words=col();TextView n=text(src.name,16,a.BLACK,true);ell(n,1);put(words,n);a.space(words,4);
       TextView desc=label(src.subtitle());ell(desc,2);put(words,desc);add(item,words,0,WRAP_CONTENT);a.spaceHorizontal(item,6);
       TextView pill=a.txt("已关注",13,a.GRAY,true);round(pill,18);add(item,pill,76,34);
-      pill.setOnClickListener(v->new AlertDialog.Builder(a).setTitle("取消关注「"+src.name+"」？").setMessage("仅移除本地关注，笔记和标签保持不变。").setNegativeButton("取消",null).setPositiveButton("取消关注",(d,k)->{
+      pill.setOnClickListener(v->new ViAlert(a).setTitle("取消关注「"+src.name+"」？").setMessage("仅移除本地关注，笔记和标签保持不变。").setNegativeButton("取消",null).setPositiveButton("取消关注",(d,k)->{
        a.io.execute(()->src.change(s,false));list.remove(src);apply();title.setText("我的关注 ("+list.size()+")");
       }).show());
       item.setOnClickListener(v->{first=rows.getFirstVisiblePosition();offset=rows.getChildCount()==0?0:rows.getChildAt(0).getTop();hideKeyboard();openChannel(src);});

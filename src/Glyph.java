@@ -9,6 +9,12 @@ final class Glyph extends Drawable {
   Layer(Path p,int l,int d,float w){path=p;light=l;dark=d;width=w;}
  }
  static final java.util.Map<String,Layer[]> shapes=new java.util.HashMap<>();
+ static {
+  Path arrow=new Path();arrow.moveTo(3,19);arrow.cubicTo(3,12,6,7,14,7);
+  arrow.lineTo(14,3);arrow.lineTo(22,10);arrow.lineTo(14,17);arrow.lineTo(14,13);
+  arrow.cubicTo(9,13,6,15,3,19);arrow.close();
+  shapes.put("forward",new Layer[]{new Layer(arrow,0xff716c82,0xffc7bed7,1.8f)});
+ }
  final Layer[] normal,active;
  final Paint pen=brush();
  final int tint;

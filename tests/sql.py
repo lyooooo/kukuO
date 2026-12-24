@@ -1,7 +1,7 @@
 import sqlite3,re,pathlib
 db=sqlite3.connect(':memory:')
 run=db.execute
-for sql in re.findall(r'db.execSQL\("(CREATE [^"]+)"',pathlib.Path('src/Store.java').read_text()):
+for sql in re.findall(r'db.execSQL\("((?:CREATE |ALTER TABLE annotation )[^"]+)"',pathlib.Path('src/Store.java').read_text()):
     run(sql)
 db.executemany("insert into item(id,doc,folder,mtime,review,saved) values(?,?,?,?,?,?)",((i,str(i),str(i%20),i//10,i//12,i if i%7==0 else 0) for i in range(1,100001)))
 for cond in ["id>99000 and id<=100000 order by id","folder='1' and id>100 order by id","(mtime,id)<(9000,90000) order by mtime desc,id desc","(review,id)>(500,5000) order by review,id","saved>0 and (saved,id)<(88000,88000) order by saved desc,id desc"]:
@@ -19,7 +19,7 @@ assert run("select saved from item where id=7").fetchone()==(7,)
 assert run('pragma integrity_check').fetchone()==('ok',)
 print('PASS: 100k actual schema, query plans, missing and recovery')
 src=pathlib.Path('src/Store.java').read_text()
-for sql in re.findall(r'db.execSQL\("(ALTER TABLE [^"]+)"',src):run(sql)
+for sql in re.findall(r'db.execSQL\("(ALTER TABLE (?!annotation )[^"]+)"',src):run(sql)
 assert run("select saved,hidden from item where id=7").fetchone()==(7,0)
 run("update item set path='日记/2026/春.md' where id=7")
 run("update item set path='日记本/夏.md' where id=8")

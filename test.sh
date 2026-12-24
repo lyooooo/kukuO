@@ -11,6 +11,6 @@ python3 tests/readonly.py
 json=${JSON_JAR:-/tmp/sdk/test-json.jar}
 android=${ANDROID_JAR:-/tmp/sdk/android-35/android.jar}
 if [ -f "$json" ] && [ -f "$android" ]; then
- java com.sun.tools.javac.Main -encoding UTF-8 -cp "$json:$android" -d "$tmp" src/{Notes,Store,Vault}.java tests/VaultTest.java
+ java com.sun.tools.javac.Main -encoding UTF-8 -cp "$json:$android" -d "$tmp" src/{Notes,Store,Trails,Vault}.java tests/VaultTest.java
  java -ea -cp "$tmp:$json:$android" app.weizhuang.biji.VaultTest
 fi

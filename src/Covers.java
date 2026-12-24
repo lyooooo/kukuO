@@ -14,6 +14,10 @@ import static android.view.ViewGroup.LayoutParams.*;
 
 class Covers {
  final Main a;
+ final CoverGlyphs glyphs=new CoverGlyphs(this);
+ static Typeface builtin(Style style){
+  return Typeface.create(BUILTIN[style.font],style.bg>=7?Typeface.NORMAL:Typeface.BOLD);
+ }
  List<Style> styles=Style.defaults(),active=new ArrayList<>();
  final LruCache<String,Typeface> faces=new LruCache<>(4);
  static final Typeface[] BUILTIN={Typeface.SERIF,Typeface.SANS_SERIF,Typeface.MONOSPACE,Typeface.create("cursive",0)};
@@ -32,9 +36,20 @@ class Covers {
  Covers(Main main){
   a=main;dir=new File(a.getNoBackupFilesDir(),"art");dir.mkdirs();
  }
+ boolean unified;
+ int minLines,maxLines;
+ Style effective(Style source){
+  if(!unified)return source;
+  Style copy=new Style(source.json());copy.min=minLines;copy.max=maxLines;return copy;
+ }
+ void setMode(boolean same){
+  unified=same;a.prefs.edit().putBoolean(pref+"-same",same).apply();refresh();list();
+ }
  void open(){
   readPhotos();
   pref=a.key+"-styles";styles=Style.load(a.prefs.getString(pref,""));previewIndex=0;
+  unified=a.prefs.getBoolean(pref+"-same",false);
+  minLines=a.prefs.getInt(pref+"-lo",6);maxLines=a.prefs.getInt(pref+"-hi",12);
   for(Style s:styles){
    if(!photos.contains(s.photo))s.photo="";
    if(!s.icon.isEmpty()&&!icons.contains(s.icon))s.icon("");
@@ -43,19 +58,19 @@ class Covers {
  }
  void refresh(){
   active.clear();for(Style s:styles)if(s.enabled)active.add(s);
-  choices=active.toArray(new Style[0]);frozen.evictAll();
+  choices=active.stream().map(this::effective).toArray(Style[]::new);frozen.evictAll();
  }
  void save(){
   JSONArray all=new JSONArray();
   for(Style s:styles){if(s.uid.isEmpty())s.uid=UUID.randomUUID().toString();all.put(s.json());}
   a.prefs.edit().putString(pref,all.toString()).putBoolean(pref+"-paper",true).apply();refresh();
  }
- Style style(long key){return active.get((int)(key%active.size()));}
+ Style style(long key){return choices[(int)(key%choices.length)];}
  volatile Style[] choices=Style.defaults().toArray(new Style[0]);
  final LruCache<String,Style> frozen=new LruCache<>(48);
  void prepare(Store store,ExcerptPicker picker,List<Store.Row> rows,long seed){
   store.loadCovers(rows);
-  picker.select(store,rows,seed,choices);
+  picker.select(store,rows,seed,choices,glyphs);
  }
  Style resolve(Store.Row r,long key){
   if(r.lockedStyle==null)return style(key);
@@ -68,8 +83,8 @@ class Covers {
     match=current;break;
    }
    if(match==null||old.bg<0||old.bg>=Style.BG.length||old.font<0||old.font>=Style.FONT.length||
-     old.min<1||old.max<old.min||old.max>10||old.size<1)return replaceMissing(r,key);
-   if(!r.manual){old.min=match.min;old.max=match.max;}
+     old.min<1||old.max<old.min||old.max>18||old.size<1)return replaceMissing(r,key);
+   if(!r.manual){old.min=unified?minLines:match.min;old.max=unified?maxLines:match.max;}
    if(!photos.contains(old.photo))old.photo="";
    if(!old.icon.isEmpty()&&!icons.contains(old.icon))old.icon("");
    frozen.put(cacheKey,old);
@@ -104,12 +119,13 @@ class Covers {
   String text=r.excerpt!=null?r.excerpt:Style.choose(r.samples,r.title,k);
   return textHeight(s,text,k,width);
  }
+ static final int MAX_HEIGHT_TENTHS=31;
  int textHeight(Style s,String text,long k,int width){
   float em=0;for(int i=0;i<text.length();i++)em+=text.charAt(i)<128?.55f:1f;
   int forced=1;for(int i=0;i<text.length();i++)if(text.charAt(i)==10)forced++;
   int rows=Math.min(s.count(k),Math.max(forced,rowsFor(s.count(k),em)));
   int header=s.pet>0?width*39/100:width/4;
-  return Math.max(width*9/10,Math.min(width*23/10,header+rows*Math.min(a.dp(s.size)*3/2,width/5)));
+  return Math.max(width*9/10,Math.min(width*Math.min(MAX_HEIGHT_TENTHS,23+Math.max(0,rows-10))/10,header+rows*Math.min(a.dp(s.size)*3/2,width/5)));
  }
  View card(Store.Row r){
   long seed=r.coverSeed<0?a.pivot:r.coverSeed,k=Style.mix(r.id,seed);
@@ -170,7 +186,7 @@ class Covers {
  static final String[] POSITIONS={"自动","左上","上方居中","右上","左下","下方居中","右下"};
  void positionMenu(Style style,java.util.function.IntConsumer apply){
   if(style.pet==0)return;
-  new AlertDialog.Builder(a).setTitle("图案位置").setSingleChoiceItems(POSITIONS,style.position+1,(d,i)->{
+  new ViAlert(a).setTitle("图案位置").setSingleChoiceItems(POSITIONS,style.position+1,(d,i)->{
    d.dismiss();apply.accept(i-1);
   }).show();
  }
@@ -213,8 +229,10 @@ class Covers {
   volatile boolean mounted;boolean loading;Runnable pin;
   float textSize,lineHeight;
   Art(Style style,String t,long key){
-   super(a);s=new Style(style.json());text=Notes.cut(t,180);seed=key;
-   face=Typeface.create(BUILTIN[s.font],s.bg>=7?Typeface.NORMAL:Typeface.BOLD);
+   super(a);s=new Style(style.json());seed=key;
+   if(t.length()>180){graphemes.setText(t);text=t.substring(0,graphemes.preceding(181));graphemes.setText("");}
+   else text=t;
+   face=builtin(s);
    setContentDescription(t);
   }
   protected void onDetachedFromWindow(){mounted=false;super.onDetachedFromWindow();}
@@ -480,25 +498,44 @@ class Covers {
   return b;
  }
  TextView previewCount;
+ int previewLimit(){
+  return unified&&draft==null?Math.max(232,Math.min(348,a.getResources().getConfiguration().screenHeightDp*42/100)):232;
+ }
+ static String rangeText(int lo,int hi){return lo==hi?"固定 "+lo+" 行":lo+"–"+hi+" 行";}
  void render(Style s){
   preview.removeAllViews();
   String demo="允许自己慢慢来。花有花期，你有节奏。今天也要好好吃饭，早点睡觉。给自己留一点发呆的时间。";
-  if(s==draft){
-   Style copy=new Style(s.json());copy.min=copy.max;
+  if(s==draft||unified){
+   Style copy=new Style(effective(s).json());copy.min=copy.max;
    demo+="傍晚绕过那条熟悉的小路，在桥边停一停，看远处的灯一点点亮起来。路边的桂花已经开了，风吹过树梢，空气里有淡淡的甜味。小巷里还有一家亮着灯的书店，门口的猫打了个哈欠。挑一本喜欢的书，回家泡一杯茶，今天就这样慢慢过完。";
-   Art art=new Art(copy,demo,0);fit(art,232);preview.addView(art);
-   enableDrag(art,pos->{draft.position=pos;positionLabel();});
+   Art art=new Art(copy,demo,0);fit(art,previewLimit());preview.addView(art);
+   if(s==draft)enableDrag(art,pos->{draft.position=pos;positionLabel();});
    if(previewCount!=null)previewCount.setText("预览 "+copy.max+" 行  ·  短文按内容自然排版");
   }else{
-   Art art=new Art(s,demo,Style.mix(201,sample));fit(art,232);preview.addView(art);
+   Art art=new Art(s,demo,Style.mix(201,sample));fit(art,previewLimit());preview.addView(art);
   }
  }
  void button(String label,Runnable go){
   TextView v=a.action(label,15,a.BLACK,go);v.setBackground(a.bg(a.WHITE,12));a.space(content,8);a.add(content,v,MATCH_PARENT,48,0);
  }
+ final List<TextView> rangeLabels=new ArrayList<>();
  void list(){
+  rangeLabels.clear();
   LinearLayout b=page("文字封面","＋ 新建",()->edit(-1));
+  draft=null;previewCount=a.txt("",12,a.GRAY,false);
+  preview.getLayoutParams().height=a.dp(previewLimit()+16);
+  LinearLayout modes=a.ux.tabs(new String[]{"统一设置","按样式设置"},unified?0:1,i->setMode(i==0));
+  modes.setBackground(a.bg(a.WHITE,16));content.addView(modes,0);
   render(styles.get(previewIndex));
+  if(unified){
+   LinearLayout range=a.box(true),header=a.box(false);range.setBackground(a.bg(a.WHITE,14));
+   a.add(header,a.txt("随机行数",15,a.BLACK,true),0,44,1);
+   TextView low=a.txt("",14,a.RED,true),high=a.txt("",14,a.RED,true);
+   a.add(header,low,88,44,0);a.add(header,high,88,44,0);
+   a.add(range,header,MATCH_PARENT,44,0);a.add(range,new LineRange(low,high),MATCH_PARENT,60,0);
+   a.add(range,previewCount,MATCH_PARENT,32,0);a.space(content,8);a.ux.put(content,range);
+   a.add(content,a.txt("自动保存 · 各样式原行数保留，手动封面不变",12,a.GRAY,false),MATCH_PARENT,38,0);
+  }
   button("预览下一套样式   ›",()->{sample++;previewIndex=(previewIndex+1)%styles.size();render(styles.get(previewIndex));});
   a.add(content,a.txt("新封面从已启用样式中抽取，原图优先",12,a.GRAY,false),MATCH_PARENT,44,0);
   a.add(content,a.txt("已有底图与摘录保留，可在笔记「…」中单独编辑",12,a.GRAY,false),MATCH_PARENT,26,0);
@@ -519,10 +556,14 @@ class Covers {
    a.add(line,new Art(s,"慢慢来",sample),68,82,0);
    LinearLayout info=a.box(true);
    a.add(info,a.txt(s.name,16,a.BLACK,true),MATCH_PARENT,32,0);
-   a.add(info,a.txt((s.face.isEmpty()?Style.FONT[s.font]:"自定义")+" · "+s.min+"–"+s.max+" 行",13,a.GRAY,false),MATCH_PARENT,25,0);
+   String family=s.face.isEmpty()?Style.FONT[s.font]:"自定义";
+   TextView meta=a.txt(family+" · "+rangeText(unified?minLines:s.min,unified?maxLines:s.max),13,a.GRAY,false);
+   meta.setTag(family);rangeLabels.add(meta);a.add(info,meta,MATCH_PARENT,25,0);
    a.add(line,info,0,80,1);
    line.setOnClickListener(v->edit(idx));
    Switch toggle=new Switch(a);toggle.setChecked(s.enabled);
+   toggle.setThumbTintList(new android.content.res.ColorStateList(new int[][]{{android.R.attr.state_checked},{}},new int[]{a.RED,a.GRAY}));
+   toggle.setTrackTintList(new android.content.res.ColorStateList(new int[][]{{android.R.attr.state_checked},{}},new int[]{(a.RED&0xffffff)|0x55000000,0x3371687f}));
    toggle.setOnClickListener(v->{
     if(!toggle.isChecked()&&active.size()==1){toggle.setChecked(true);a.toast("请至少保留一套启用样式");return;}
     s.enabled=toggle.isChecked();save();int y=scroll.getScrollY();list();scroll.post(()->scroll.scrollTo(0,y));
@@ -536,7 +577,7 @@ class Covers {
   panel=0;editIndex=idx;draft=idx==-1?new Style("新样式",3,1,4):new Style(styles.get(idx).json());editor();
  }
  void picker(String title,String[] names,int selected,java.util.function.IntConsumer done){
-  new AlertDialog.Builder(a).setTitle(title).setSingleChoiceItems(names,selected,(d,i)->{d.dismiss();done.accept(i);editor();}).show();
+  new ViAlert(a).setTitle(title).setSingleChoiceItems(names,selected,(d,i)->{d.dismiss();done.accept(i);editor();}).show();
  }
  void files(boolean font){
   String[] names=dir.list((d,n)->n.startsWith(font?"f_":"i_"));
@@ -556,6 +597,14 @@ class Covers {
  class LineRange extends View {
   final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
   final TextView low,high;
+  final boolean global=draft==null;
+  final Style model=global?effective(styles.get(previewIndex)):draft;
+  void persist(){
+   if(!global||minLines==model.min&&maxLines==model.max)return;
+   minLines=model.min;maxLines=model.max;
+   a.prefs.edit().putInt(pref+"-lo",minLines).putInt(pref+"-hi",maxLines).apply();refresh();
+   for(TextView label:rangeLabels)label.setText(label.getTag()+" · "+rangeText(minLines,maxLines));
+  }
   int active;float start;
   LineRange(TextView l,TextView h){
    super(a);low=l;high=h;setClickable(true);
@@ -563,19 +612,19 @@ class Covers {
    update(false);
   }
   void choose(boolean min){
-   String[] labels=new String[8];for(int i=0;i<8;i++)labels[i]=(i+3)+" 行";
-   new AlertDialog.Builder(a).setTitle(min?"最少行数":"最多行数").setSingleChoiceItems(labels,(min?draft.min:draft.max)-3,(d,i)->{
-    if(min){draft.min=i+3;draft.max=Math.max(draft.min,draft.max);}
-    else{draft.max=i+3;draft.min=Math.min(draft.min,draft.max);}
-    update(min);d.dismiss();
+   String[] labels=new String[18];for(int i=0;i<18;i++)labels[i]=(i+1)+" 行";
+   new ViAlert(a).setTitle(min?"最少行数":"最多行数").setSingleChoiceItems(labels,(min?model.min:model.max)-1,(d,i)->{
+    if(min){model.min=i+1;model.max=Math.max(model.min,model.max);}
+    else{model.max=i+1;model.min=Math.min(model.min,model.max);}
+    update(min);persist();d.dismiss();
    }).show();
   }
-  float pos(int n){return a.dp(23)+(getWidth()-2*a.dp(23))*(n-3)/7f;}
+  float pos(int n){return a.dp(23)+(getWidth()-2*a.dp(23))*(n-1)/17f;}
   void update(boolean min){
-   low.setText("最少 "+draft.min+" 行");high.setText("最多 "+draft.max+" 行");
-   setContentDescription("随机行数 "+draft.min+" 至 "+draft.max+" 行");
+   low.setText("最少 "+model.min+" 行");high.setText("最多 "+model.max+" 行");
+   setContentDescription("随机行数 "+model.min+" 至 "+model.max+" 行");
    Art art=(Art)preview.getChildAt(0);
-   art.s.min=art.s.max=min?draft.min:draft.max;fit(art,232);
+   art.s.min=art.s.max=min?model.min:model.max;fit(art,previewLimit());
    previewCount.setText("预览 "+art.s.max+" 行  ·  短文按内容自然排版");art.compose();art.invalidate();invalidate();
   }
   void move(float x){
@@ -583,17 +632,17 @@ class Covers {
     if(Math.abs(x-start)<a.dp(2))return;
     active=x<start?-1:1;
    }
-   int n=Math.max(3,Math.min(10,3+Math.round((x-pos(3))*7/Math.max(1,pos(10)-pos(3)))));
-   int l=draft.min,h=draft.max;
-   if(active<0)draft.min=Math.min(n,h);else draft.max=Math.max(n,l);
-   if(l!=draft.min||h!=draft.max)update(active<0);
+   int n=Math.max(1,Math.min(18,1+Math.round((x-pos(1))*17/Math.max(1,pos(18)-pos(1)))));
+   int l=model.min,h=model.max;
+   if(active<0)model.min=Math.min(n,h);else model.max=Math.max(n,l);
+   if(l!=model.min||h!=model.max)update(active<0);
   }
   public boolean onTouchEvent(MotionEvent e){
    float x=e.getX();
    switch(e.getActionMasked()){
     case MotionEvent.ACTION_DOWN:
      getParent().requestDisallowInterceptTouchEvent(true);start=x;
-     float l=pos(draft.min),r=pos(draft.max);
+     float l=pos(model.min),r=pos(model.max);
      active=l==r&&Math.abs(x-l)<a.dp(13)?0:x<(l+r)/2?-1:1;
      setPressed(true);move(x);if(active!=0)update(active<0);break;
     case MotionEvent.ACTION_MOVE:move(x);break;
@@ -602,17 +651,18 @@ class Covers {
    }
    return true;
   }
-  void finish(){active=0;setPressed(false);getParent().requestDisallowInterceptTouchEvent(false);invalidate();}
+  void finish(){persist();active=0;setPressed(false);getParent().requestDisallowInterceptTouchEvent(false);invalidate();}
   public boolean performClick(){super.performClick();return true;}
   protected void onDraw(Canvas c){
-   float y=a.dp(19),l=pos(draft.min),r=pos(draft.max);
+   float y=a.dp(19),l=pos(model.min),r=pos(model.max);
    p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeWidth(a.dp(4));
-   p.setColor(a.dark?0xff45454d:0xffe6e6ec);c.drawLine(pos(3),y,pos(10),y,p);
+   p.setColor(a.dark?0xff45454d:0xffe6e6ec);c.drawLine(pos(1),y,pos(18),y,p);
    p.setColor(a.RED);c.drawLine(l,y,r,y,p);
    p.setTextAlign(Paint.Align.CENTER);p.setTextSize(a.dp(12));
-   for(int i=3;i<=10;i++){
-    boolean selected=i>=draft.min&&i<=draft.max;
+   for(int i=1;i<=18;i++){
+    boolean selected=i>=model.min&&i<=model.max;
     p.setColor(selected?a.WHITE:a.GRAY);c.drawCircle(pos(i),y,a.dp(1),p);
+    if(i!=1&&i%3!=0)continue;
     p.setColor(selected?a.RED:a.GRAY);c.drawText(""+i,pos(i),a.dp(49),p);
    }
    for(int side=-1;side<=1;side+=2){
@@ -751,7 +801,7 @@ class Covers {
   if(panel==0){
    String path=draft.icon;
    if(!icons.contains(path))return;
-   new AlertDialog.Builder(a).setTitle("删除这个图标？")
+   new ViAlert(a).setTitle("删除这个图标？")
     .setMessage(label(path)+"\n\n仅删除 kukuO 内的副本。使用它的样式和封面将不再显示这个图案，保留背景和文字。立即生效。")
     .setNegativeButton("取消",null).setPositiveButton("删除",(d,i)->{
      if(!file(path).delete()){a.toast("图标删除失败");return;}
@@ -764,7 +814,7 @@ class Covers {
   }
   String path=draft.photo;
   if(!photos.contains(path))return;
-  new AlertDialog.Builder(a).setTitle("删除这张背景图片？")
+  new ViAlert(a).setTitle("删除这张背景图片？")
    .setMessage(label(path)+"\n\n仅删除 kukuO 内的副本。所有笔记库中使用它的样式和固定封面将改用原有内置背景，文字和图案保留。此操作立即生效。")
    .setNegativeButton("取消",null).setPositiveButton("删除",(d,i)->deletePhoto(path)).show();
  }
@@ -787,6 +837,9 @@ class Covers {
   positionLabel();a.ux.add(content,position,MATCH_PARENT,42);
   palette();
   button("名称   ·   "+draft.name,()->a.ask("样式名称",draft.name,t->{if(!t.isEmpty())draft.name=Notes.cut(t,20);editor();}));
+  if(unified){
+   a.add(content,a.txt("统一设置 · "+rangeText(minLines,maxLines)+" · 可在文字封面页切换",13,a.GRAY,false),MATCH_PARENT,48,0);
+  }else{
   LinearLayout range=a.box(true),header=a.box(false);range.setBackground(a.bg(a.WHITE,14));a.space(content,8);
   a.add(header,a.txt("随机行数",15,a.BLACK,true),0,44,1);
   TextView low=a.txt("",14,a.RED,true),high=a.txt("",14,a.RED,true);
@@ -795,6 +848,7 @@ class Covers {
   a.add(range,previewCount,MATCH_PARENT,30,0);
   a.space(range,5);a.add(content,range,MATCH_PARENT,WRAP_CONTENT,0);
   a.add(content,a.txt("行数适用于本样式的已有封面，底图与摘录不变",12,a.GRAY,false),MATCH_PARENT,32,0);
+  }
   button("字体   ·   "+(draft.face.isEmpty()?Style.FONT[draft.font]:label(draft.face)),()->files(true));
   TextView size=a.txt("字号   "+draft.size,14,a.BLACK,true);a.add(content,size,MATCH_PARENT,38,0);
   SeekBar slider=new SeekBar(a);slider.setMax(15);slider.setProgress(draft.size-14);
@@ -808,7 +862,7 @@ class Covers {
   button("＋ 添加字体（TTF / OTF，可多选）",()->pick(true));
   if(editIndex>=0)button("删除此样式",()->{
    if(active.size()==1&&styles.get(editIndex).enabled){a.toast("请至少保留一套启用样式");return;}
-   new AlertDialog.Builder(a).setMessage("删除这套样式？关联的封面下次显示时会从启用的样式中重新抽取，保留原摘录。").setNegativeButton("取消",null).setPositiveButton("删除",(d,i)->{
+   new ViAlert(a).setMessage("删除这套样式？关联的封面下次显示时会从启用的样式中重新抽取，保留原摘录。").setNegativeButton("取消",null).setPositiveButton("删除",(d,i)->{
     styles.remove(editIndex);previewIndex=0;save();list();
    }).show();
   });
