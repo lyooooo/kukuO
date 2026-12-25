@@ -8,6 +8,7 @@
 | [Mermaid](https://github.com/mermaid-js/mermaid) | 时间线和图表 | [MIT](assets/mermaid-LICENSE.txt)，[脚本内嵌依赖声明](assets/mermaid.min.js) |
 | [KaTeX](https://github.com/KaTeX/KaTeX) | 数学公式、自动渲染、配套字体 | [MIT](assets/katex-LICENSE.txt) |
 | [ZXing Core 3.5.3](https://github.com/zxing/zxing) | 二维码 | [Apache 2.0](assets/zxing-license.txt) · [NOTICE](assets/zxing-notice.txt) |
+| [SnakeYAML 2.3](https://bitbucket.org/snakeyaml/snakeyaml) | YAML 属性解析 | [Apache 2.0](assets/snakeyaml-license.txt) |
 | 资源圆体 Resource Han Rounded | 中文界面字体子集 | [项目说明](assets/vi/LICENSE.md) · [SIL OFL](assets/vi/OFL-License.txt) |
 | Nunito | 西文字体 | [SIL OFL](assets/vi/nunito-OFL.txt) |
 | KukuExcerpt | Noto Serif CJK SC 的改名子集 | [SIL OFL](assets/vi/Serif-OFL.txt) |

@@ -116,7 +116,7 @@ class Covers {
  int height(Store.Row r,int width){
   if(r.cover!=null)return width*(91+(int)(r.id%6)*7)/100;
   long k=Style.mix(r.id,r.coverSeed<0?a.pivot:r.coverSeed);Style s=resolve(r,k);
-  String text=r.excerpt!=null?r.excerpt:Style.choose(r.samples,r.title,k);
+  String text=r.excerpt!=null?r.excerpt:Style.choose(r.samples,r.cardTitle(),k);
   return textHeight(s,text,k,width);
  }
  static final int MAX_HEIGHT_TENTHS=31;
@@ -130,7 +130,7 @@ class Covers {
  View card(Store.Row r){
   long seed=r.coverSeed<0?a.pivot:r.coverSeed,k=Style.mix(r.id,seed);
   Style s=resolve(r,k);
-  String text=r.excerpt!=null?r.excerpt:Style.choose(r.samples,r.title,k);
+  String text=r.excerpt!=null?r.excerpt:Style.choose(r.samples,r.cardTitle(),k);
   Art art=new Art(s,text,k);
   Store owner=a.store;
   if(r.cover==null&&r.lockedStyle==null&&owner!=null){

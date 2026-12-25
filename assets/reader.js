@@ -1,4 +1,23 @@
 'use strict';
+// Android supplies WebView-local pixels. Use the viewport's CSS coordinates.
+function readerBlank(px,py){
+ const x=px/devicePixelRatio,y=py/devicePixelRatio;
+ const el=document.elementFromPoint(x,y);
+ if(!el||!getSelection().isCollapsed||!document.querySelector('main[data-ready=true]'))return false;
+ if(el.closest('a,button,input,textarea,select,summary,img,video,canvas,svg,table,pre,code,hr,.diagram,.katex,.tag,[data-note],[contenteditable]'))return false;
+ if(!document.caretRangeFromPoint)return false;
+ const caret=document.caretRangeFromPoint(x,y);
+ if(!caret)return false;
+ const node=caret.startContainer,offset=caret.startOffset;
+ if(node.nodeType===Node.TEXT_NODE){
+  caret.setStart(node,Math.max(0,offset-2));
+  caret.setEnd(node,Math.min(node.length,offset+2));
+  for(const r of caret.getClientRects()){
+   if(x>=r.left-3&&x<=r.right+3&&y>=r.top-2&&y<=r.bottom+2)return false;
+  }
+ }else if(el.textContent.trim())return false;
+ return true;
+}
 function lib(name) {
  return new Promise((ok,fail)=>{const s=document.createElement('script');s.src=name+'.min.js';s.onload=ok;s.onerror=fail;document.head.appendChild(s)});
 }

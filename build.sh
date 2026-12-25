@@ -11,9 +11,9 @@ trap 'rm -rf -- "$out"' EXIT
 mkdir -p "$out/license"
 cp LICENSE "$out/license/kukuO-LICENSE.txt"
 mkdir "$out/classes"
-java com.sun.tools.javac.Main -encoding UTF-8 -source 8 -target 8 -classpath "$jar:libs/core-3.5.3.jar" -d "$out/classes" src/*.java
+java com.sun.tools.javac.Main -encoding UTF-8 -source 8 -target 8 -classpath "$jar:libs/core-3.5.3.jar:libs/snakeyaml-2.3.jar" -d "$out/classes" src/*.java
 (cd "$out/classes"; zip -qr ../app.jar .)
-"$bt/d8" --release --min-api 26 --lib "$jar" --output "$out" "$out/app.jar" libs/core-3.5.3.jar
+"$bt/d8" --release --min-api 26 --lib "$jar" --output "$out" "$out/app.jar" libs/core-3.5.3.jar libs/snakeyaml-2.3.jar
 "$bt/aapt" package --ignore-assets "Medium.ttf" -f -M AndroidManifest.xml -S res -A assets -A "$out/license" -I "$jar" -F "$out/base.apk"
 (cd "$out"; zip -q base.apk classes.dex)
 "$bt/zipalign" -f 4 "$out/base.apk" "$out/aligned.apk"

@@ -321,4 +321,21 @@ timeline
  p.evaluate("args=>displayNote(...args)",[enc("1.\n2. 正文\n3."),theme])
  assert p.evaluate("exportBlocks()")[1][0][4]==[[0,'1.',''],[0,'2.','正文'],[0,'3.','']]
  print('PASS: empty marker geometry and export at three sizes, both themes, light and dark')
+ for scale in [1,3]:
+  q=b.new_page(viewport={'width':360,'height':760},device_scale_factor=scale)
+  q.goto(p.url)
+  q.evaluate("args=>displayNote(...args)",[enc("# 阅读测试\n\n一行正文\n\n[[示例]]\n\n|列|\n|---|\n|内容|"),theme])
+  q.wait_for_selector("main[data-ready=true]")
+  hits=q.evaluate("""()=>{
+    function test(el,space=false){
+     const r=document.querySelector(el).getBoundingClientRect();
+     return readerBlank((space?310:r.left+6)*devicePixelRatio,(r.top+r.height/2)*devicePixelRatio);
+    }
+    const result=[test('main h1'),test('main p'),test('main p',true),test('main a'),test('main td')];
+    getSelection().selectAllChildren(document.querySelector('main p'));
+    result.push(test('main p',true));return result;
+  }""")
+  assert hits==[False,False,True,False,False,False],hits
+  q.close()
+ print('PASS: blank hit, selection, text, table and link at 1x and 3x')
  b.close()

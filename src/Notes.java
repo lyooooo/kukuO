@@ -12,8 +12,12 @@ class Notes {
   return name.replaceAll("[\\p{Z}\\s\\p{Cf}\\p{Cc}\u2800]+","").isEmpty()?"未命名笔记":name;
  }
  static final Pattern HEAD=Pattern.compile("(?m)^# +(.+)$");
+ static final Pattern FRONT=Pattern.compile("\\A\\uFEFF?---[ \\t]*\\r?\\n(.*?)^(?:---|\\.\\.\\.)[ \\t]*(?:\\r?\\n|\\z)",Pattern.MULTILINE|Pattern.DOTALL);
+ static String front(String s){
+  Matcher m=FRONT.matcher(s);return m.find()?m.group(1):"";
+ }
  static String body(String s){
-  return s.replaceFirst("^\\uFEFF?---\\r?\\n[\\s\\S]*?\\r?\\n---(?:\\r?\\n|$)","").trim();
+  Matcher m=FRONT.matcher(s);return (m.find()?s.substring(m.end()):s).trim();
  }
  static final Pattern MARKS=Pattern.compile("[*#_>\u0060\\[\\]]");
  static final Pattern GAP=Pattern.compile("\\s+");

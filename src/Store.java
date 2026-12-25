@@ -15,6 +15,21 @@ class Store {
  final Trails trails;
  final SharedPreferences settings;
  boolean dotsEnabled(){return settings.getBoolean("followDots",true);}
+ boolean numberMode(){return settings.getBoolean("followNumbers",false);}
+ int badgeCount(){
+  if(!dotsEnabled())return 0;
+  if(!numberMode())return hasUpdates()?1:0;
+  return (int)DatabaseUtils.longForQuery(db,"SELECT count(*) FROM (SELECT u.note FROM follow_update u INDEXED BY update_note CROSS JOIN item i ON i.id=u.note WHERE "+VISIBLE+" GROUP BY u.note)",null);
+ }
+ Map<String,Integer> updateCounts(){
+  Map<String,Integer> counts=new HashMap<>();
+  if(!dotsEnabled())return counts;
+  if(!numberMode()){for(String k:updates())counts.put(k,1);return counts;}
+  try(Cursor c=db.rawQuery("SELECT u.kind,u.source,count(*) FROM follow_update u CROSS JOIN item i ON i.id=u.note WHERE "+VISIBLE+" GROUP BY u.kind,u.source",null)){
+   while(c.moveToNext())counts.put(c.getInt(0)+c.getString(1),c.getInt(2));
+  }
+  return counts;
+ }
  boolean hasSources(){
   return DatabaseUtils.longForQuery(db,"SELECT EXISTS(SELECT 1 FROM follow) OR EXISTS(SELECT 1 FROM follow_tag)",null)!=0;
  }
@@ -43,6 +58,7 @@ class Store {
   db.execSQL("DELETE FROM follow_update WHERE note=?",new Object[]{id});
   db.execSQL("INSERT OR IGNORE INTO follow_update SELECT 0,f.folder,i.id FROM item i JOIN follow f ON "+FOLLOW_MATCH+" WHERE i.id=?",new Object[]{id});
   db.execSQL("INSERT OR IGNORE INTO follow_update SELECT 1,tag,note FROM note_tag WHERE note=? AND tag IN (SELECT tag FROM follow_tag)",new Object[]{id});
+  db.execSQL("INSERT OR IGNORE INTO follow_update SELECT 1,b.tag,t.note FROM note_tag t JOIN follow_branch b ON "+CHILD_TAG+" WHERE t.note=?",new Object[]{id});
  }
  final Uri tree;
  final ContentResolver cr;
@@ -147,6 +163,7 @@ class Store {
    clearDots();
   }
   db.execSQL("CREATE TABLE IF NOT EXISTS follow_tag(tag TEXT PRIMARY KEY)");
+  db.execSQL("CREATE TABLE IF NOT EXISTS follow_branch(tag TEXT PRIMARY KEY)");
   db.execSQL("CREATE TABLE IF NOT EXISTS follow(folder TEXT PRIMARY KEY)");
   db.execSQL("CREATE TABLE IF NOT EXISTS appearance_cache(id INTEGER PRIMARY KEY,stamp TEXT,profile TEXT,saved INTEGER)");
   db.execSQL("CREATE TABLE IF NOT EXISTS meta(last INTEGER)");
@@ -453,14 +470,25 @@ class Store {
  void removeComment(Comment c){db.delete("annotation","cid=? AND note=?",new String[]{""+c.id,""+c.row.id});}
  static final String FOLDER_KEY="(CASE WHEN instr(path,'/')=0 THEN '/' ELSE folder END)";
  boolean followsTag(String tag){return DatabaseUtils.longForQuery(db,"SELECT count(*) FROM follow_tag WHERE tag=?",new String[]{tag})>0;}
- void setFollowTag(String tag,boolean on){
-  db.execSQL(on?"INSERT OR IGNORE INTO follow_tag VALUES(?)":"DELETE FROM follow_tag WHERE tag=?",new Object[]{tag});
-  if(!on)clearDot(true,tag);
+ static final String TAG_TREE="id IN (SELECT note FROM note_tag WHERE tag=? OR (tag>=?||'/' AND tag<?||'0'))";
+ static final String CHILD_TAG="t.tag>=b.tag||'/' AND t.tag<b.tag||'0'";
+ static final String FOLLOW_TAGS="SELECT tag,note FROM note_tag WHERE tag IN (SELECT tag FROM follow_tag)"+
+   " UNION ALL SELECT b.tag,t.note FROM follow_branch b CROSS JOIN note_tag t WHERE "+CHILD_TAG;
+ boolean followsBranch(String tag){return DatabaseUtils.longForQuery(db,"SELECT count(*) FROM follow_branch WHERE tag=?",new String[]{tag})>0;}
+ void setFollowTag(String tag,boolean on){setFollowTag(tag,on,false);}
+ void setFollowTag(String tag,boolean on,boolean branch){
+  db.beginTransaction();
+  try{
+   db.execSQL(on?"INSERT OR IGNORE INTO follow_tag VALUES(?)":"DELETE FROM follow_tag WHERE tag=?",new Object[]{tag});
+   if(!on||branch)db.execSQL(on?"INSERT OR IGNORE INTO follow_branch VALUES(?)":"DELETE FROM follow_branch WHERE tag=?",new Object[]{tag});
+   if(!on)clearDot(true,tag);
+   db.setTransactionSuccessful();
+  }finally{db.endTransaction();}
  }
  Map<String,Integer> tagCounts(boolean only){
   Map<String,Integer> out=new LinkedHashMap<>();
-  String sql="SELECT t.tag,count(*) FROM note_tag t JOIN item i ON i.id=t.note WHERE "+VISIBLE+
-    (only?" AND t.tag IN (SELECT tag FROM follow_tag)":"")+" GROUP BY t.tag ORDER BY 2 DESC,1";
+  String sql="SELECT t.tag,"+(only?"count(DISTINCT t.note)":"count(*)")+" FROM "+(only?"("+FOLLOW_TAGS+")":"note_tag")+
+    " t JOIN item i ON i.id=t.note WHERE "+VISIBLE+" GROUP BY t.tag ORDER BY 2 DESC,1";
   try(Cursor c=db.rawQuery(sql,null)){while(c.moveToNext())out.put(c.getString(0),c.getInt(1));}
   return out;
  }
@@ -613,7 +641,8 @@ class Store {
   Row(Cursor c){
    id=c.getLong(0);doc=c.getString(1);path=c.getString(2);folder=c.getString(3);title=Notes.title(c.getString(4),path);summary=c.getString(5);cover=c.getString(6);mtime=c.getLong(7);liked=c.getInt(10)!=0;saved=c.getLong(11)!=0;comment=c.getString(12);reviewTime=c.getLong(13);samples=c.getString(14);savedTime=c.getLong(11);
   }
-  String cardTitle(){String name=Notes.title(null,path);return name.equals(title)?title:name+"\n"+title;}
+  // Keep indexed H1 for search. The displayed title always follows the file.
+  String cardTitle(){return Notes.title(null,path);}
   String dir(){int i=path.lastIndexOf('/');return i<0?"":path.substring(0,i);}
  }
  long count(){return DatabaseUtils.longForQuery(db,"SELECT count(*) FROM item WHERE hidden=0 AND miss<2",null);}
@@ -659,7 +688,35 @@ class Store {
   if((source!=TAGS&&source!=FOLDERS)||depth<1||depth>MAX_DEPTH)throw new IllegalArgumentException();
   settings.edit().putInt(topicKey+"-depth-"+source,depth).apply();
  }
- int topicScope(){return topicSources()|(minDepth(TAGS)<<2)|(minDepth(FOLDERS)<<9);}
+ // Zero selects the deepest qualifying topics. -1 counts exact paths only.
+ String rankKey(int source){
+  if(source!=TAGS&&source!=FOLDERS)throw new IllegalArgumentException();
+  return topicKey+(source==TAGS?"-rankDepth":"-folderRankDepth");
+ }
+ int rankDepth(){return rankDepth(TAGS);}
+ int rankDepth(int source){return settings.getInt(rankKey(source),0);}
+ void setRankDepth(int n){setRankDepth(TAGS,n);}
+ void setRankDepth(int source,int n){
+  if(n< -1||n>MAX_DEPTH)throw new IllegalArgumentException();
+  settings.edit().putInt(rankKey(source),n).apply();
+ }
+ enum Heat {
+  LOW("低",5,3), STANDARD("标准",3,2), HIGH("高",2,1);
+  final String label;final int minimum,gain;
+  Heat(String label,int minimum,int gain){this.label=label;this.minimum=minimum;this.gain=gain;}
+  String trending(String current,String both){
+   String previous="("+both+"-"+current+")";
+   return "("+current+">="+minimum+" AND "+current+"-"+previous+">="+gain+" AND 2*"+current+">=3*"+previous+")";
+  }
+ }
+ Heat heat(){
+  String value=settings.getString(topicKey+"-heat","");
+  for(Heat h:Heat.values())if(h.name().equals(value))return h;
+  return Heat.STANDARD;
+ }
+ void setHeat(Heat h){settings.edit().putString(topicKey+"-heat",h.name()).apply();}
+ int topicScope(){return topicSources()|(minDepth(TAGS)<<2)|(minDepth(FOLDERS)<<9)|
+   ((rankDepth(TAGS)+1)<<16)|((rankDepth(FOLDERS)+1)<<23)|(heat().ordinal()<<30);}
  // Apply after rolling up folders but before ranking. The synthetic root is level one.
  String depthFilter(){
   int tag=minDepth(TAGS),folder=minDepth(FOLDERS);
@@ -669,7 +726,9 @@ class Store {
  }
  static class Hot {
   final String tag;final int count;final boolean folder;
-  Hot(String tag,int count,boolean folder){this.tag=tag;this.count=count;this.folder=folder;}
+  final boolean branch;
+  Hot(String tag,int count,boolean folder){this(tag,count,folder,folder);}
+  Hot(String tag,int count,boolean folder,boolean branch){this.tag=tag;this.count=count;this.folder=folder;this.branch=branch;}
   String title(){return folder?(tag.equals("/")?"根目录":tag):"# "+tag;}
  }
  // Expand distinct directory summaries, not every note. "/" denotes loose vault files.
@@ -682,33 +741,68 @@ class Store {
    " UNION ALL SELECT '/','/' FROM direct WHERE leaf='/')"+
    " SELECT dir,"+rollup+" FROM paths JOIN direct USING(leaf) GROUP BY dir)";
  }
- static String hotGroup(boolean folder,boolean timed){
-  String counts=(timed?"sum(CASE WHEN i.mtime>? THEN 1 ELSE 0 END)":"count(*)")+
-   " AS recent,count(*) AS n,max(i.mtime) AS last_edit FROM item i"+
+ // The monthly leaderboard also admits weekly spikes. Use the same timestamp
+ // and the same visible rows for both comparisons, including parent folders.
+ // Expand only visible, in-window rows. DISTINCT removes duplicate ancestors
+ // when the same file has sibling tags or an explicit parent as well.
+ static String rankedTags(int days,int depth){
+  return "(WITH RECURSIVE tree(tag,tail,note,mtime,lvl) AS ("+
+   "SELECT '',t.tag||'/',t.note,i.mtime,0 FROM item i JOIN note_tag t ON t.note=i.id WHERE "+VISIBLE+
+   (days>0?" AND i.mtime>?2 AND i.mtime<=?3":"")+
+   " UNION ALL SELECT tag||substr(tail,1,instr(tail,'/')),substr(tail,instr(tail,'/')+1),note,mtime,lvl+1"+
+   " FROM tree WHERE tail<>''"+(depth>0?" AND lvl<"+depth:"")+
+   ") SELECT DISTINCT substr(tag,1,length(tag)-1) AS tag,note,mtime FROM tree WHERE lvl"+
+   (depth>0?"="+depth:">=1")+") i";
+ }
+ static String hotGroup(boolean folder,int days,int depth){
+  String weekly=days==30?",sum(CASE WHEN i.mtime>?4 THEN 1 ELSE 0 END) AS wk"+
+   ",sum(CASE WHEN i.mtime>?5 THEN 1 ELSE 0 END) AS fortnight":"";
+  String counts=(days>0?"sum(CASE WHEN i.mtime>?1 THEN 1 ELSE 0 END)":"count(*)")+
+   " AS recent,count(*) AS n,max(i.mtime) AS last_edit"+weekly;
+  if(!folder&&depth>=0)return "SELECT i.tag AS name,0 AS dir,"+counts+" FROM "+rankedTags(days,depth)+" GROUP BY 1";
+  counts+=" FROM item i"+
    (folder?"":" JOIN note_tag t ON t.note=i.id")+" WHERE "+VISIBLE+
-   (timed?" AND i.mtime>? AND i.mtime<=?":"")+" GROUP BY 1";
+   (days>0?" AND i.mtime>?2 AND i.mtime<=?3":"")+" GROUP BY 1";
   if(!folder)return "SELECT t.tag AS name,0 AS dir,"+counts;
-  return "SELECT dir AS name,1 AS dir,recent,n,last_edit FROM ("+
-   ancestors("SELECT "+FOLDER_KEY+" AS leaf,"+counts,"sum(recent) AS recent,sum(n) AS n,max(last_edit) AS last_edit")+")";
+  if(depth<0)return "SELECT "+FOLDER_KEY+" AS name,1 AS dir,"+counts;
+  String level=depth==0?"":" WHERE (CASE WHEN dir='/' THEN 1 ELSE 1+length(dir)-length(replace(dir,'/','')) END)="+depth;
+  String extra=days==30?",wk,fortnight":"";
+  String sums=days==30?",sum(wk) AS wk,sum(fortnight) AS fortnight":"";
+  return "SELECT dir AS name,1 AS dir,recent,n,last_edit"+extra+" FROM ("+
+   ancestors("SELECT "+FOLDER_KEY+" AS leaf,"+counts,"sum(recent) AS recent,sum(n) AS n,max(last_edit) AS last_edit"+sums)+")"+level;
  }
  List<Hot> hotTopics(long now,int days){
   ArrayList<Hot> result=new ArrayList<>();
   int flags=topicSources();
   long span=days*86400000L;
-  String groups=hotGroup(flags==FOLDERS,days>0);
-  if(flags==BOTH)groups+=" UNION ALL "+hotGroup(true,days>0);
-  String sql="SELECT name,recent,dir FROM ("+groups+")";
+  int tags=rankDepth(TAGS),folders=rankDepth(FOLDERS);
+  String groups=hotGroup(flags==FOLDERS,days,flags==FOLDERS?folders:tags);
+  if(flags==BOTH)groups+=" UNION ALL "+hotGroup(true,days,folders);
+  String sql="SELECT name,recent,dir,last_edit FROM ("+groups+")";
   String[] args=null;
   if(days>0){
-   sql+=" WHERE recent>=5 AND recent-(n-recent)>=3 AND 2*recent>=3*(n-recent)";
-   String[] period={Long.toString(now-span),Long.toString(now-2*span),Long.toString(now)};
-   args=period;
-   if(flags==BOTH){args=Arrays.copyOf(period,6);System.arraycopy(period,0,args,3,3);}
+   Heat rule=heat();
+   sql+=" WHERE ("+rule.trending("recent","n")+(days==30?" OR "+rule.trending("wk","fortnight"):"")+")";
+   args=new String[]{Long.toString(now-span),Long.toString(now-2*span),Long.toString(now)};
+   if(days==30){
+    args=Arrays.copyOf(args,5);args[3]=Long.toString(now-7*86400000L);args[4]=Long.toString(now-14*86400000L);
+   }
   }
-  String depth=depthFilter();
-  if(!depth.isEmpty())sql+=(days>0?" AND ":" WHERE ")+depth;
+  // List visibility preferences must never discard leaderboard candidates.
+  // Prune ancestors before the top-ten limit. Folders never suppress tags.
+  boolean autoTags=tags==0&&(flags&TAGS)!=0,autoFolders=folders==0&&(flags&FOLDERS)!=0;
+  if(autoTags||autoFolders){
+   String scope=autoTags&&autoFolders?"":autoFolders?"dir=1 AND ":"dir=0 AND ";
+   sql="WITH RECURSIVE eligible AS ("+sql+"), prefixes(kind,path,tail) AS ("+
+    "SELECT dir,'',name FROM eligible WHERE "+scope+"name<>'/' AND instr(name,'/')>0 UNION ALL "+
+    "SELECT kind,path||substr(tail,1,instr(tail,'/')),substr(tail,instr(tail,'/')+1) FROM prefixes WHERE instr(tail,'/')>0) "+
+    "SELECT * FROM eligible WHERE (dir||':'||name) NOT IN (SELECT kind||':'||substr(path,1,length(path)-1) FROM prefixes WHERE path<>'')";
+  }
   try(Cursor c=db.rawQuery(sql+" ORDER BY recent DESC,last_edit DESC,name,dir LIMIT 10",args)){
-   while(c.moveToNext())result.add(new Hot(c.getString(0),c.getInt(1),c.getInt(2)==1));
+   while(c.moveToNext()){
+    boolean folder=c.getInt(2)==1;
+    result.add(new Hot(c.getString(0),c.getInt(1),folder,(folder?folders:tags)>=0));
+   }
   }
   return result;
  }

@@ -23,18 +23,18 @@ final class Experience {
  int tab,limit=24,profileY,searchY,origin,searchFrom,scope,searchLimit=24;volatile int revision;
  boolean oldest,reverse,settingsMe,fromDrawer;
  String term="";
- boolean tagFromSearch,priorRecent,priorTopicFolder;
+ boolean tagFromSearch,priorRecent,priorTopicFolder,priorBranch;
  int priorMode;
  long priorPivot;
  String priorFolder,priorTopic;
  void openTag(String tag){
   remember();hideKeyboard();searchY=searchScroll.getScrollY();
-  priorMode=a.mode;priorFolder=a.folder;priorTopic=a.topic;priorTopicFolder=a.topicFolder;priorRecent=a.topicRecent;priorPivot=a.pivot;
+  priorMode=a.mode;priorFolder=a.folder;priorTopic=a.topic;priorTopicFolder=a.topicFolder;priorBranch=a.topicBranch;priorRecent=a.topicRecent;priorPivot=a.pivot;
   tagFromSearch=true;a.topicFeed(tag);
  }
  void backFromTag(){
   if(!tagFromSearch){a.topics();return;}
-  tagFromSearch=false;a.mode=priorMode;a.folder=priorFolder;a.topic=priorTopic;a.topicFolder=priorTopicFolder;a.topicRecent=priorRecent;a.pivot=priorPivot;
+  tagFromSearch=false;a.mode=priorMode;a.folder=priorFolder;a.topic=priorTopic;a.topicFolder=priorTopicFolder;a.topicBranch=priorBranch;a.topicRecent=priorRecent;a.pivot=priorPivot;
   a.wall=null;a.home=null;searchPage(false);
  }
  Dialog dialog;
@@ -97,7 +97,7 @@ final class Experience {
  }
  View thumb(Row r){
   if(r.cover!=null){ImageView v=a.photo(r,r.cover,240);round(v,9);return v;}
-  TextView v=a.txt(Notes.cut(r.title,8),12,0xff653447,true);ell(v,3);v.setBackground(a.bg(a.colors[Math.floorMod(r.id,6)],9));pad(v,4,0);return v;
+  TextView v=a.txt(Notes.cut(r.cardTitle(),8),12,0xff653447,true);ell(v,3);v.setBackground(a.bg(a.colors[Math.floorMod(r.id,6)],9));pad(v,4,0);return v;
  }
  View icon(String kind,int color,String description,Runnable click){
   Glyph glyph=new Glyph(kind,color,a.dark);
@@ -158,6 +158,32 @@ final class Experience {
  void cancel(LinearLayout b){
   TextView v=act("取消",15,a.BLACK,this::dismiss);v.setBackground(a.bg(a.BG,12));a.space(b,10);add(b,v,MATCH_PARENT,46);
  }
+ void editOriginal(Row r){
+  if(dialog!=null||a.screen!=2||!a.active)return;
+  View page=a.root;Store owner=a.store;
+  boolean enabled=a.external();
+  LinearLayout b=sheet(enabled?"在 Obsidian 中编辑？":"尚未开启 Obsidian 联动");
+  LinearLayout card=row(),info=col();pad(card,14,13);card.setBackground(a.bg(a.BG,14));
+  add(card,tintIcon("note"),24,32);a.spaceHorizontal(card,ROW_GAP);
+  TextView title=text(r.cardTitle(),16,a.BLACK,true);put(info,title);a.space(info,4);
+  put(info,label(a.targetVault()+" / "+folderName(r.dir().isEmpty()?"/":r.dir())));
+  add(card,info,0,WRAP_CONTENT);put(b,card);a.space(b,14);
+  if(enabled){
+   LinearLayout actions=row();
+   TextView stay=act("取消",15,a.GRAY,this::dismiss);stay.setBackground(a.bg(a.BG,24));
+   TextView open=inline(button("打开 Obsidian",()->{
+    dismiss();
+    if(a.store==owner&&a.root==page&&a.screen==2&&a.active)a.openOriginal(r);
+   }),"edit",17);
+   a.add(actions,stay,0,48,1);a.spaceHorizontal(actions,10);a.add(actions,open,0,48,2);
+   put(b,actions);
+  }else{
+   put(b,label("请在「设置 → Obsidian 联动」中开启「允许跳转到 Obsidian」，再长按空白处编辑原笔记。"));
+   a.space(b,14);TextView ok=act("知道了",15,a.RED,this::dismiss);
+   ok.setBackground(a.bg(a.soft,24));add(b,ok,MATCH_PARENT,48);
+  }
+  present(b,false);
+ }
  void more(Row r){
   LinearLayout b=sheet("更多操作");LinearLayout link=row();pad(link,9,7);link.setBackground(a.bg(a.soft,12));
   ImageButton logo=a.originalButton(r);logo.setClickable(false);logo.setFocusable(false);add(link,logo,46,46);
@@ -216,7 +242,7 @@ final class Experience {
   input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE);input.setMinLines(4);input.setMaxLines(8);
   add(top,act("取消",15,a.GRAY,this::dismiss),60,46);add(top,a.txt(reply!=null?"回复批注":c==null?"写批注":"编辑批注",17,a.BLACK,true),0,46);
   TextView submit=button(c==null?"发送":"保存修改",()->{});add(top,submit,88,40);put(box,top);
-  TextView title=label(reply==null?"《"+r.title+"》":"回复 · "+reply.text);ell(title,1);add(box,title,MATCH_PARENT,40);put(box,input);
+  TextView title=label(reply==null?"《"+r.cardTitle()+"》":"回复 · "+reply.text);ell(title,1);add(box,title,MATCH_PARENT,40);put(box,input);
   TextView count=label("");count.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);add(box,count,MATCH_PARENT,32);
   input.addTextChangedListener(new Watch(){
    public void afterTextChanged(Editable e){boolean on=!e.toString().trim().isEmpty();submit.setEnabled(on);submit.setAlpha(on?1:.45f);count.setText(e.length()+" 字");}
@@ -262,7 +288,7 @@ final class Experience {
  }
  LinearLayout source(Comment c,boolean click){
   LinearLayout b=row();round(b,10);add(b,thumb(c.row),56,56);a.spaceHorizontal(b,10);
-  LinearLayout info=col();TextView title=text(c.row.title,14,a.BLACK,true);ell(title,1);put(info,title);
+  LinearLayout info=col();TextView title=text(c.row.cardTitle(),14,a.BLACK,true);ell(title,1);put(info,title);
   TextView folder=label(c.row.folder);ell(folder,1);put(info,folder);add(b,info,0,WRAP_CONTENT);
   if(click){add(b,icon("arrow",a.GRAY,null,null),30,48);b.setOnClickListener(v->locate(c));}return b;
  }
@@ -307,6 +333,14 @@ final class Experience {
   void writeNew(){compose(r,null,()->{target=0;jump=true;refresh();});}
   final Set<Long> expanded=new HashSet<>();
   int generation;
+  View heading,firstPrompt;
+  // Offsets are relative to the discussion box. Protect the full width of
+  // populated threads, including indents, avatar gutters and reply controls.
+  boolean blank(float x,float y){
+   if(heading==null||box.isLayoutRequested())return false;
+   if(y<heading.getBottom())return x>heading.getRight()+dp(8);
+   return firstPrompt!=null&&(x<firstPrompt.getLeft()-dp(6)||x>firstPrompt.getRight()+dp(6));
+  }
   void refresh(){
    long id=target;int size=take,ticket=++generation;
    Set<Long> open=new HashSet<>(expanded);
@@ -316,8 +350,13 @@ final class Experience {
     a.runOnUiThread(()->{
      if(a.root!=owner||ticket!=generation)return;
      box.removeAllViews();line(box);badge.setText(""+count);
-     add(box,text("共 "+count+" 条批注",15,a.BLACK,true),MATCH_PARENT,48);
-     if(count==0)add(box,act("写下第一条批注…",15,a.GRAY,this::writeNew),MATCH_PARENT,54);
+     heading=text("共 "+count+" 条批注",15,a.BLACK,true);add(box,heading,WRAP_CONTENT,48);
+     firstPrompt=null;
+     if(count==0){
+      TextView prompt=act("写下第一条批注…",15,a.GRAY,this::writeNew);pad(prompt,16,0);
+      LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(WRAP_CONTENT,dp(54));lp.gravity=Gravity.CENTER_HORIZONTAL;
+      box.addView(prompt,lp);firstPrompt=prompt;
+     }
      int idx=0;
      for(Comment c:list){
       if(idx++>=size&&id!=c.id&&c.children.stream().noneMatch(k->k.id==id))continue;
@@ -462,17 +501,16 @@ final class Experience {
   if(cover.cover==null)slot.addView(thumbnail);
   else slot.addView(thumbnail,dp(64),dp(68));
   add(card,slot,64,WRAP_CONTENT);a.spaceHorizontal(card,12);
-  String filename=Notes.title(null,r.path);
   if(note){
-   TextView title=text(r.title,16,a.BLACK,true);ell(title,2);put(info,title);
+   TextView title=text(r.cardTitle(),16,a.BLACK,true);ell(title,2);put(info,title);
    a.space(info,5);
    String path=r.folder==null||r.folder.isEmpty()?"根目录":r.folder;
-   TextView desc=label(filename.equals(r.title)?path:filename+" · "+path);
+   TextView desc=label(path);
    ell(desc,1);put(info,desc);
   }else{
    TextView excerpt=text(c.text,15,a.BLACK,false);ell(excerpt,2);put(info,excerpt);
    a.space(info,5);
-   TextView from=inline(label(r.title),"chat",15);ell(from,1);put(info,from);
+   TextView from=inline(label(r.cardTitle()),"chat",15);ell(from,1);put(info,from);
   }
   add(card,info,0,WRAP_CONTENT);
   add(card,note?a.heart(r,this::refreshMine):commentHeart(c),48,48);
@@ -557,7 +595,7 @@ final class Experience {
    LinearLayout box=sheet(""),head=row();
    add(head,text("收藏到",19,a.BLACK,true),0,44);
    add(head,icon("close",a.GRAY,"关闭收藏面板",()->picker.cancel()),44,44);put(box,head);
-   subject=label(note.title);ell(subject,1);put(box,subject);a.space(box,14);
+   subject=label(note.cardTitle());ell(subject,1);put(box,subject);a.space(box,14);
    choices=new ListView(a);choices.setDivider(null);choices.setSelector(new ColorDrawable(0));
    choices.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
    int room=owner.getHeight()>0?owner.getHeight():a.getResources().getDisplayMetrics().heightPixels;
@@ -756,10 +794,9 @@ final class Experience {
     FrameLayout slot=new FrameLayout(a);
     if(r.cover!=null)slot.addView(thumb(r),dp(40),dp(44));else slot.addView(coverPreview(r,40,48));
     add(header,slot,40,WRAP_CONTENT);a.spaceHorizontal(header,11);
-    TextView title=text(r.title,15,a.BLACK,true);ell(title,1);put(names,title);a.space(names,3);
-    String filename=Notes.title(null,r.path);
+    TextView title=text(r.cardTitle(),15,a.BLACK,true);ell(title,1);put(names,title);a.space(names,3);
     String folder=r.dir().isEmpty()?"根目录":r.dir();
-    TextView sub=text(filename.equals(r.title)?folder:filename+" · "+folder,12,a.GRAY,false);
+    TextView sub=text(folder,12,a.GRAY,false);
     ell(sub,1);sub.setEllipsize(TextUtils.TruncateAt.MIDDLE);put(names,sub);
     add(header,names,0,WRAP_CONTENT);add(header,icon("arrow",a.GRAY,null,null),22,44);
     header.setOnClickListener(v->locate(c));put(group,header);
@@ -839,14 +876,25 @@ final class Experience {
   fromDrawer=a.screen==ME;if(fromDrawer)profileY=profileScroll.getScrollY();a.folder=folder;a.search="";a.feed(mode,false);
  }
  // Rebuild only the visible preview. Opening a group never marks updates as read.
- void drawerFollowing(LinearLayout content,Dialog d,Store s,boolean unread){
+ int badgeWidth(int n){return !a.store.numberMode()?8:n>99?30:n>9?22:16;}
+ String unreadHint(int n){return a.store.numberMode()?"，"+n+" 篇未读":"，有更新";}
+ void paintBadge(TextView v,int n){
+  v.setSingleLine();v.setGravity(Gravity.CENTER);v.setIncludeFontPadding(false);v.setPadding(0,0,0,0);
+  v.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP,10);
+  v.setTextColor(Color.WHITE);v.setBackground(a.bg(0xffe62850,9));
+  v.setText(a.store.numberMode()?(n>99?"99+":String.valueOf(n)):"");
+  v.setContentDescription(unreadHint(n).substring(1));
+ }
+ TextView badge(int n){TextView v=a.txt("",10,-1,true);paintBadge(v,n);return v;}
+ void drawerFollowing(LinearLayout content,Dialog d,Store s,int total){
+  boolean unread=total>0;
   String pref=a.key+"-drawer-expanded";
   a.space(content,6);line(content);a.space(content,5);
   LinearLayout group=row(),toggle=row(),items=col();
   a.spaceHorizontal(toggle,12);add(toggle,tintIcon("follow"),24,48);a.spaceHorizontal(toggle,ROW_GAP);
   TextView name=text("我的关注",15,a.BLACK,true);add(toggle,name,WRAP_CONTENT,48);
   View caret=icon("down",a.GRAY,null,null);add(toggle,caret,25,48);
-  View dot=new View(a);dot.setBackground(a.bg(0xffff4057,4));add(toggle,dot,7,7);
+  TextView dot=badge(total);add(toggle,dot,badgeWidth(total),s.numberMode()?16:8);
   add(group,toggle,0,50);
   put(content,group);
   LinearLayout inset=row();a.spaceHorizontal(inset,24);
@@ -855,7 +903,7 @@ final class Experience {
    boolean expanded=a.prefs.getBoolean(pref,true),started;
    void display(){
     caret.setRotation(expanded?0:-90);
-    toggle.setContentDescription((expanded?"收起":"展开")+"我的关注"+(unread?"，有更新":""));
+    toggle.setContentDescription((expanded?"收起":"展开")+"我的关注"+(unread?unreadHint(total):""));
     inset.setVisibility(expanded?View.VISIBLE:View.GONE);
     dot.setVisibility(unread&&!expanded?View.VISIBLE:View.GONE);
     if(!expanded||started)return;
@@ -871,7 +919,7 @@ final class Experience {
        String title=src.tag?src.key:folderName(src.key);
        FrameLayout badge=new FrameLayout(a);
        badge.addView(icon(src.tag?"hash":"folder",a.RED,null,null),new FrameLayout.LayoutParams(dp(19),dp(19),Gravity.CENTER));
-       if(src.unread){
+       if(src.unread&&!s.numberMode()){
         View mark=new View(a);mark.setBackground(a.bg(0xffff4057,4));
         badge.addView(mark,new FrameLayout.LayoutParams(dp(7),dp(7),Gravity.END|Gravity.TOP));
        }
@@ -879,7 +927,8 @@ final class Experience {
        TextView label=text(title,14,a.BLACK,src.unread);ell(label,1);
        label.setEllipsize(TextUtils.TruncateAt.MIDDLE);add(item,label,0,44);
        a.spaceHorizontal(item,6);add(item,text(src.count+" 篇",12,a.GRAY,false),WRAP_CONTENT,44);
-       item.setContentDescription(src.type()+"，"+title+"，"+src.count+" 篇"+(src.unread?"，有更新":""));
+       if(src.unread&&s.numberMode()){add(item,badge(src.unreadCount),badgeWidth(src.unreadCount),16);a.spaceHorizontal(item,6);}
+       item.setContentDescription(src.type()+"，"+title+"，"+src.count+" 篇"+(src.unread?unreadHint(src.unreadCount):""));
        item.setOnClickListener(v->{dismiss();openChannel(src);});put(items,item);
       }
       if(list.isEmpty()||list.size()>shown)add(items,act(list.isEmpty()?"添加关注":"查看全部 "+list.size()+" 个关注",14,a.RED,()->{
@@ -919,7 +968,7 @@ final class Experience {
   panel.setTranslationX(-w.getAttributes().width);
   panel.animate().translationX(0).setDuration(180).start();
   a.io.execute(()->{
-   boolean unread=s.hasUpdates();long[] n=s.totals();long count=s.commentCount(0);
+   int unread=s.badgeCount();long[] n=s.totals();long count=s.commentCount(0);
    a.runOnUiThread(()->{
     if(a.store!=s||dialog!=d||!d.isShowing())return;
     total.setText("当前笔记库  ·  "+n[0]+" 篇笔记");
@@ -984,7 +1033,7 @@ final class Experience {
  }
  void result(LinearLayout b,Row r,Comment c,String q){
   LinearLayout link=row(),info=col();pad(link,0,12);
-  TextView title=text("",16,a.BLACK,true);title.setText(highlight(r.title,q));ell(title,2);put(info,title);
+  TextView title=text("",16,a.BLACK,true);title.setText(highlight(r.cardTitle(),q));ell(title,2);put(info,title);
   TextView excerpt=label("");String raw=c==null?r.summary:c.text;
   if(raw==null)raw="";
   int start=Math.max(0,raw.toLowerCase(Locale.ROOT).indexOf(q.toLowerCase(Locale.ROOT))-30);
@@ -1046,7 +1095,7 @@ final class Experience {
    List<Row> rows=s.query("review>0 ORDER BY review DESC,id DESC LIMIT 10");
    try(Cursor cur=s.db.rawQuery("SELECT t.tag FROM note_tag t JOIN item i ON i.id=t.note WHERE "+VISIBLE+" GROUP BY t.tag ORDER BY count(*) DESC LIMIT 18",null)){while(cur.moveToNext())tags.add(cur.getString(0));}
    if(ticket!=revision)return;
-   if(tags.size()<6)for(Row r:s.query("1 ORDER BY mtime DESC LIMIT 6"))if(!tags.contains(r.title))tags.add(r.title);
+   if(tags.size()<6)for(Row r:s.query("1 ORDER BY mtime DESC LIMIT 6"))if(!tags.contains(r.cardTitle()))tags.add(r.cardTitle());
    a.covers.prepare(s,new ExcerptPicker(),rows,a.pivot);
    a.runOnUiThread(()->{
     if(a.store!=s||a.screen!=SEARCH||revision!=ticket)return;
@@ -1680,6 +1729,9 @@ final class Experience {
   LinearLayout level=col();
   LinearLayout entry=option(level,null,name+"最小层级","第 "+db.minDepth(source)+" 层起",()->depthPicker(db,source,name));
   entry.setTag("depth-"+source);
+  int n=db.rankDepth(source);
+  String exact=source==Store.TAGS?"完整标签":"完整路径";
+  option(level,null,"榜单"+name+"层级",n==0?"自动":n<0?exact:"第 "+n+" 层",()->rankPicker(db,source,name));
   toggle.setTag("topic-"+source);toggle.setContentDescription("话题来源 · "+name);
   toggle.setChecked((db.topicSources()&source)!=0);
   toggle.setThumbTintList(new android.content.res.ColorStateList(new int[][]{{android.R.attr.state_checked},{}},new int[]{a.RED,a.GRAY}));
@@ -1692,9 +1744,81 @@ final class Experience {
   });
   level.setVisibility(toggle.isChecked()?View.VISIBLE:View.GONE);put(box,level);
  }
+ void heatPicker(Store db){
+  LinearLayout body=sheet("热门话题灵敏度");
+  put(body,label("仅影响当前库的 7 天榜和 30 天榜，标签和文件夹共用。"));
+  a.space(body,12);
+  for(Store.Heat h:Store.Heat.values()){
+   boolean selected=h==db.heat();
+   LinearLayout item=row(),copy=col();pad(item,14,12);
+   TextView name=text(h.label+(h==Store.Heat.STANDARD?"（默认）":""),16,selected?a.RED:a.BLACK,true);
+   put(copy,name);a.space(copy,4);
+   put(copy,label("至少 "+h.minimum+" 篇，比上期多至少 "+h.gain+" 篇"));
+   add(item,copy,0,WRAP_CONTENT);a.spaceHorizontal(item,8);
+   if(selected){item.setBackground(a.bg(a.soft,14));add(item,icon("check",a.RED,null,null),22,30);}
+   item.setSelected(selected);item.setTag("heat-"+h.name());
+   item.setOnClickListener(v->{
+    dismiss();if(db!=a.store||h==db.heat())return;
+    db.setHeat(h);a.clearTopics();a.hotExpanded=false;a.topicSearch="";preferences();
+   });
+   put(body,item);
+  }
+  a.space(body,10);put(body,label("更新篇数还需达到上期的 1.5 倍。同一篇笔记重复修改只计一次。总榜不受影响。"));
+  cancel(body);present(body,false);
+ }
+ void rankPicker(Store db,int source,String name){
+  boolean folder=source==Store.FOLDERS;
+  LinearLayout body=sheet("榜单"+name+"层级");
+  int depth=db.rankDepth(source);
+  put(body,label(folder?"仅影响热门话题榜。文件夹关注仍包含子文件夹。":"仅影响热门话题榜。每篇笔记在同一话题下只计一次。"));
+  a.space(body,12);
+  LinearLayout[] choices=new LinearLayout[3];LinearLayout center=row();center.setGravity(Gravity.CENTER);
+  int[] picked={Math.max(1,depth)};
+  TextView shown=a.txt("",15,a.BLACK,true);
+  TextView minus=act("−",21,a.RED,()->{}),plus=act("＋",20,a.RED,()->{});
+  minus.setContentDescription("减少层级");plus.setContentDescription("增加层级");
+  minus.setBackground(a.bg(a.soft,14));plus.setBackground(a.bg(a.soft,14));
+  add(center,minus,48,46);add(center,shown,114,52);add(center,plus,48,46);pad(center,0,8);
+  Runnable update=()->{
+   shown.setText("第 "+picked[0]+" 层");
+   minus.setEnabled(picked[0]>1);plus.setEnabled(picked[0]<Store.MAX_DEPTH);
+   minus.setAlpha(minus.isEnabled()?1f:.38f);plus.setAlpha(plus.isEnabled()?1f:.38f);
+  };
+  minus.setOnClickListener(v->{picked[0]=Math.max(1,picked[0]-1);update.run();});
+  plus.setOnClickListener(v->{picked[0]=Math.min(Store.MAX_DEPTH,picked[0]+1);update.run();});update.run();
+  int[] mode={Integer.compare(depth,0)};
+  String[] names={"自动","固定层级",folder?"完整路径":"完整标签"};
+  String[] hints=folder?new String[]{"优先显示达标的子文件夹。子文件夹都未达标时，再看父文件夹。","把更深的文件夹汇总到所选层，跳过较浅的文件夹。根目录算第 1 层。","各文件夹只统计直属笔记，不重复计入子文件夹的笔记。"}:new String[]{"优先显示达标的子标签。子标签都未达标时，合并到父级再判断。","按所选层级合并更深的标签，跳过较浅的标签。","按笔记中的完整标签分别统计，不合并。"};
+  Runnable paint=()->{
+   for(int i=0;i<3;i++){
+    boolean selected=mode[0]==(i==2?-1:i);
+    LinearLayout line=choices[i];
+    ((TextView)line.getChildAt(0)).setTextColor(selected?a.RED:a.BLACK);
+    line.getChildAt(1).setVisibility(selected?View.VISIBLE:View.INVISIBLE);line.setSelected(selected);
+   }
+   center.setVisibility(mode[0]==1?View.VISIBLE:View.GONE);
+  };
+  for(int i=0;i<3;i++){
+   int m=i==2?-1:i;LinearLayout line=row();pad(line,0,10);
+   TextView t=text(names[i],15,a.BLACK,true);add(line,t,0,30);
+   add(line,icon("check",a.RED,null,null),22,30);
+   line.setOnClickListener(v->{mode[0]=m;paint.run();});choices[i]=line;
+  }
+  for(int i=0;i<3;i++){
+   LinearLayout line=choices[i];
+   put(body,line);put(body,label(hints[i]));
+   if(i==1)put(body,center);
+  }
+  paint.run();a.space(body,16);
+  add(body,button("确定",()->{
+   dismiss();if(a.store!=db)return;
+   db.setRankDepth(source,mode[0]==1?picked[0]:mode[0]);
+   a.clearTopics();a.topicSearch="";a.hotExpanded=false;preferences();
+  }),MATCH_PARENT,48);present(body,false);
+ }
  void depthPicker(Store db,int source,String name){
   LinearLayout body=sheet(name+"最小层级");
-  put(body,label(source==Store.TAGS?"只显示所选层级及更深的标签。#旅行 是第 1 层，#旅行/山野 是第 2 层。":"只显示所选层级及更深的文件夹。旅行是第 1 层，旅行/山野是第 2 层。根目录仅在选第 1 层时显示。"));
+  put(body,label("仅影响精选、全部话题和话题搜索，不影响热门榜。\n"+(source==Store.TAGS?"只显示所选层级及更深的标签。#旅行 是第 1 层，#旅行/山野 是第 2 层。":"只显示所选层级及更深的文件夹。旅行是第 1 层，旅行/山野是第 2 层。根目录仅在选第 1 层时显示。")));
   NumberPicker picker=new NumberPicker(a);picker.setMinValue(1);picker.setMaxValue(Store.MAX_DEPTH);
   picker.setWrapSelectorWheel(false);picker.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
   picker.setFormatter(n->"第 "+n+" 层");picker.setValue(db.minDepth(source));picker.setTag("depth-picker");
@@ -1705,7 +1829,7 @@ final class Experience {
    if(a.store!=db){dismiss();return;}
    int n=picker.getValue();dismiss();
    if(n==db.minDepth(source))return;
-   db.setDepth(source,n);a.clearTopics();a.hotExpanded=false;preferences();
+   db.setDepth(source,n);a.clearTopics();a.topicSearch="";a.hotExpanded=false;preferences();
   }),0,48);put(body,buttons);present(body,false);
  }
  void preferences(){
@@ -1735,9 +1859,16 @@ final class Experience {
   LinearLayout sources=group(body,"话题来源");
   topicSwitch(sources,a.store,Store.TAGS,"hash","标签","将笔记标签作为话题");
   topicSwitch(sources,a.store,Store.FOLDERS,"folder","文件夹","同时包含子文件夹中的笔记");
+  option(sources,"sort","热门话题灵敏度",a.store.heat().label,()->heatPicker(a.store));
   LinearLayout look=group(body,"外观");Vault v=a.store.vault;
   String style=a.preference()==0?" · "+(v.missing?(v.cached?"已缓存":"配置不可用"):v.style.isEmpty()?"默认":v.style):"";
   option(look,"theme","主题",a.themes[a.preference()]+style,a::themeDialog);
+  option(look,"note","笔记字号",a.noteSize()==0?"跟随系统":a.noteSize()+"",()->{
+   String[] names={"跟随系统","12","14","16","18","20","22","24","26","28"};
+   new ViAlert(a).setTitle("笔记字号").setSingleChoiceItems(names,a.noteSize()==0?0:1+(a.noteSize()-12)/2,(d,i)->{
+    a.prefs.edit().putInt("noteSize",i==0?0:Integer.parseInt(names[i])).apply();d.dismiss();preferences();
+   }).show();
+  });
   option(look,"art","文字封面",a.covers.unified?"统一 · "+Covers.rangeText(a.covers.minLines,a.covers.maxLines):a.covers.active.size()+" 套已启用",a.covers::list);
   LinearLayout notice=row(),desc=col();pad(notice,15,12);
   put(desc,text("关注更新提醒",15,a.BLACK,false));a.space(desc,4);
@@ -1756,6 +1887,11 @@ final class Experience {
    a.refreshDots();
   });
   add(notice,toggle,WRAP_CONTENT,48);notice.setOnClickListener(vv->toggle.toggle());line(look);put(look,notice);
+  option(look,"chat","提醒样式",owner.numberMode()?"消息数字":"红点",()->{
+   new ViAlert(a).setTitle("提醒样式").setSingleChoiceItems(new String[]{"红点","消息数字"},owner.numberMode()?1:0,(d,i)->{
+    a.prefs.edit().putBoolean("followNumbers",i==1).apply();d.dismiss();a.refreshDots();preferences();
+   }).show();
+  });
   LinearLayout links=group(body,"Obsidian 联动");
   LinearLayout access=row(),copy=col();pad(access,14,12);
   add(access,tintIcon("link"),24,32);a.spaceHorizontal(access,ROW_GAP);
@@ -1829,8 +1965,8 @@ final class Experience {
   t.setLineSpacing(dp(3),1.08f);put(b,t);
  }
  void licenses(){
-  String[] names={"kukuO · MITNC-1.0","Markdown-it","Mermaid","KaTeX","ZXing","Resource Han Rounded","Nunito","KukuExcerpt · Noto Serif"};
-  String[] files={"kukuO-LICENSE.txt","markdown-it-LICENSE.txt","mermaid-LICENSE.txt","katex-LICENSE.txt","zxing-notice.txt zxing-license.txt","vi/LICENSE.md vi/OFL-License.txt","vi/nunito-OFL.txt","vi/Serif-OFL.txt"};
+  String[] names={"kukuO · MITNC-1.0","Markdown-it","Mermaid","KaTeX","ZXing","Resource Han Rounded","Nunito","KukuExcerpt · Noto Serif","SnakeYAML 2.3"};
+  String[] files={"kukuO-LICENSE.txt","markdown-it-LICENSE.txt","mermaid-LICENSE.txt","katex-LICENSE.txt","zxing-notice.txt zxing-license.txt","vi/LICENSE.md vi/OFL-License.txt","vi/nunito-OFL.txt","vi/Serif-OFL.txt","snakeyaml-license.txt"};
   new ViAlert(a).setTitle("开源许可").setItems(names,(picker,i)->{
    StringBuilder value=new StringBuilder();
    for(String path:files[i].split(" ")){
@@ -2033,7 +2169,7 @@ final class Experience {
  ScrollView channelScroll;
  class Source {
   final String key,name;
-  boolean unread;
+  boolean unread,branch;int unreadCount;
   final boolean tag;
   final int count;
   Source(Map.Entry<String,Integer> e,boolean topic){
@@ -2043,14 +2179,17 @@ final class Experience {
   String type(){return tag?"话题":"文件夹";}
   String subtitle(){return type()+" · "+count+" 篇笔记"+(!tag&&key.lastIndexOf('/')>0?" · "+key:"");}
   boolean followed(Store s){return tag?s.followsTag(key):s.followed(key);}
-  void change(Store s,boolean on){if(tag)s.setFollowTag(key,on);else s.setFollow(key,on);}
+  void change(Store s,boolean on){if(tag)s.setFollowTag(key,on,branch);else s.setFollow(key,on);}
  }
  List<Source> sources(Store s){
   List<Source> list=new ArrayList<>();
   for(Map.Entry<String,Integer> e:s.follows().entrySet())list.add(new Source(e,false));
   for(Map.Entry<String,Integer> e:s.tagCounts(true).entrySet())list.add(new Source(e,true));
-  Set<String> updates=s.updates();
-  for(Source src:list)src.unread=updates.contains((src.tag?"1":"0")+src.key);
+  Map<String,Integer> updates=s.updateCounts();
+  for(Source src:list){
+   src.unreadCount=updates.getOrDefault((src.tag?"1":"0")+src.key,0);
+   src.unread=src.unreadCount>0;
+  }
   Collections.sort(list,(l,r)->Boolean.compare(r.unread,l.unread));
   return list;
  }
@@ -2063,7 +2202,11 @@ final class Experience {
   g.setShape(GradientDrawable.OVAL);v.setBackground(g);
   if(!src.unread||size==68||!a.store.dotsEnabled())return v;
   FrameLayout frame=new FrameLayout(a);frame.addView(v,MATCH_PARENT,MATCH_PARENT);
-  frame.setContentDescription(src.name+"，有更新");
+  frame.setContentDescription(src.name+unreadHint(src.unreadCount));
+  if(a.store.numberMode()){
+   frame.addView(badge(src.unreadCount),new FrameLayout.LayoutParams(dp(badgeWidth(src.unreadCount)),dp(16),Gravity.TOP|Gravity.END));
+   return frame;
+  }
   View dot=new View(a);GradientDrawable mark=a.bg(0xffff2442,8);mark.setStroke(dp(2),a.WHITE);dot.setBackground(mark);
   frame.addView(dot,new FrameLayout.LayoutParams(dp(13),dp(13),Gravity.TOP|Gravity.END));
   return frame;
@@ -2150,7 +2293,7 @@ final class Experience {
  void openChannel(Source src){
   Store owner=a.store;
   a.io.execute(()->owner.readSource(src.tag,src.key));
-  src.unread=false;
+  src.unread=false;src.unreadCount=0;
   source=src;channelFrom=a.screen;if(channelFrom==ME)profileY=profileScroll.getScrollY();
   channelTab=0;channel(true);
  }
@@ -2172,10 +2315,12 @@ final class Experience {
   a.io.execute(()->{
    boolean on=src.followed(s);
    boolean loose=!src.tag&&src.key.equals("/");
-   String where=(src.tag?"id IN (SELECT note FROM note_tag WHERE tag=?)":loose?Store.FOLDER_KEY+"=?":Store.DIR_MATCH)+(likes?" AND liked=1":"")+" ORDER BY mtime DESC,id DESC LIMIT "+(count+1);
-   List<Row> found=s.query(where,src.tag||loose?new String[]{src.key}:new String[]{src.key,src.key});a.covers.prepare(s,new ExcerptPicker(),found,a.pivot);
+   boolean branch=src.tag&&s.followsBranch(src.key);
+   String where=(branch?Store.TAG_TREE:src.tag?"id IN (SELECT note FROM note_tag WHERE tag=?)":loose?Store.FOLDER_KEY+"=?":Store.DIR_MATCH)+(likes?" AND liked=1":"")+" ORDER BY mtime DESC,id DESC LIMIT "+(count+1);
+   List<Row> found=s.query(where,branch?new String[]{src.key,src.key,src.key}:src.tag||loose?new String[]{src.key}:new String[]{src.key,src.key});a.covers.prepare(s,new ExcerptPicker(),found,a.pivot);
    a.runOnUiThread(()->{
     if(a.root!=page)return;
+    src.branch=branch;
     Runnable style=()->{boolean active=toggle.isSelected();toggle.setText(active?"已关注":"＋ 关注");toggle.setTextColor(active?-1:a.WHITE);GradientDrawable g=a.bg(active?0x40000000:a.RED,22);if(active)g.setStroke(dp(1),0x99ffffff);toggle.setBackground(g);};
     toggle.setEnabled(true);toggle.setSelected(on);style.run();
     toggle.setOnClickListener(v->{boolean next=!v.isSelected();v.setSelected(next);style.run();a.io.execute(()->src.change(s,next));});

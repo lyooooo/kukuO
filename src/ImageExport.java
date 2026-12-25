@@ -229,7 +229,7 @@ final class ImageExport {
   showLogo=a.prefs.getBoolean("shareLogo",true);
   night=a.prefs.getBoolean("shareNight",false);
   Store.Row note=a.history.peekLast();
-  if(note!=null)title=Notes.title(note.title,note.path);
+  if(note!=null)title=note.cardTitle();
   java.text.SimpleDateFormat fmt=new java.text.SimpleDateFormat("yyyy.MM.dd",java.util.Locale.ROOT);
   dates[0]=note==null?"":note.createdDate;
   dates[1]=note==null||note.mtime<=0?"":fmt.format(new java.util.Date(note.mtime));

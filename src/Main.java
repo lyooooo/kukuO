@@ -72,7 +72,7 @@ public class Main extends Activity {
  }
  Covers covers;
  String topic="",topicSearch="";
- boolean topicRecent,topicAlpha,topicFolder;
+ boolean topicRecent,topicAlpha,topicFolder,topicBranch;
  List<Store.Topic> topicList=Collections.emptyList();
  void chooseFolder(Map<String,Integer> data){
   List<String> dirs=new ArrayList<>(data.keySet());dirs.add(0,"");
@@ -87,8 +87,10 @@ public class Main extends Activity {
   }).setNeutralButton("管理排除范围",(d,j)->{prefsPage();openExclusions();}).show();
  }
  void topicFeed(String t){topicFeed(t,false);}
- void topicFeed(Store.Hot t){topicFeed(t.tag,t.folder);}
- void topicFeed(String t,boolean dir){
+ void topicFeed(Store.Hot t){topicFeed(t.tag,t.folder,t.branch);}
+ void topicFeed(String t,boolean dir){topicFeed(t,dir,dir);}
+ void topicFeed(String t,boolean dir,boolean branch){
+  topicBranch=branch;
   topicFolder=dir;
   topic=t;topicRecent=false;feed(3,true);
  }
@@ -188,7 +190,7 @@ public class Main extends Activity {
    if(x.size()!=y.size())return false;
    for(int i=0;i<x.size();i++){
     Store.Hot u=x.get(i),v=y.get(i);
-    if(u.count!=v.count||u.folder!=v.folder||!u.tag.equals(v.tag))return false;
+    if(u.count!=v.count||u.folder!=v.folder||u.branch!=v.branch||!u.tag.equals(v.tag))return false;
    }
    return true;
   }
@@ -585,12 +587,19 @@ public class Main extends Activity {
   Store s=store;Wall w=wall;
   if(s==null||w==null||w.dot==null)return;
   io.execute(()->{
-   boolean pending=s.hasUpdates();
+   int pending=s.badgeCount();
    runOnUiThread(()->{
     if(store!=s||wall!=w)return;
-    boolean unread=s.dotsEnabled()&&pending;
+    boolean unread=s.dotsEnabled()&&pending>0;
+    if(unread){
+     ux.paintBadge(w.dot,pending);
+     FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)w.dot.getLayoutParams();
+     lp.width=dp(ux.badgeWidth(pending));lp.height=dp(s.numberMode()?16:8);
+     lp.leftMargin=(int)(w.dotLabel.getPaint().measureText("关注")/2)+dp(2)+lp.width/2;
+     lp.bottomMargin=dp(10);w.dot.setLayoutParams(lp);
+    }
     w.dot.setVisibility(unread?View.VISIBLE:View.GONE);
-    w.dotLabel.setContentDescription(unread?"关注，有更新":"关注");
+    w.dotLabel.setContentDescription(unread?"关注"+ux.unreadHint(pending):"关注");
    });
   });
  }
@@ -730,6 +739,12 @@ public class Main extends Activity {
  }
  boolean dark;
  int readingSize=17;
+ int noteSize(){return prefs.getInt("noteSize",0);}
+ float notePixels(){
+  int n=noteSize();
+  return android.util.TypedValue.applyDimension(n==0?android.util.TypedValue.COMPLEX_UNIT_SP:android.util.TypedValue.COMPLEX_UNIT_DIP,n==0?readingSize:n,getResources().getDisplayMetrics());
+ }
+ int noteZoom(){return Math.max(1,Math.round(100f*notePixels()/(readingSize*getResources().getDisplayMetrics().density)));}
  static final int SHELL_THEME=4;
  final String[] themes={"跟随 Obsidian（测试中）","浅色","深色","跟随系统","毛坯房"};
  int preference(){
@@ -807,7 +822,7 @@ public class Main extends Activity {
   palette();
   if(reset){folder="";search="";pivot=new Random().nextLong()&0x3fffffffffffffffL;}
   mode=next;history.clear();Store s=store;
-  View dot=null;TextView dotLabel=null;
+  TextView dot=null,dotLabel=null;
   LinearLayout b=box(true),bar=box(false);
   add(bar,ux.icon(mode==3?"back":"menu",BLACK,mode==3?"返回":"打开侧边栏",()->{if(mode==3)ux.backFromTag();else ux.drawer();}),48,48,0);
   if(mode<3){
@@ -817,8 +832,8 @@ public class Main extends Activity {
     TextView label=action(names[i],i==mode?18:16,i==mode?BLACK:GRAY,()->{if(j==1&&mode==1)wall.scrollTo(0,0);else feed(j,true);});
     label.setSelected(i==mode);label.setTypeface(i==mode?strong:medium);
     if(i==0){
-     FrameLayout cell=new FrameLayout(this);cell.addView(label,MATCH_PARENT,MATCH_PARENT);
-     dotLabel=label;dot=new View(this);dot.setBackground(bg(0xffff2442,5));dot.setVisibility(View.GONE);
+     FrameLayout cell=new FrameLayout(this);cell.setClipChildren(false);tab.setClipChildren(false);cell.addView(label,MATCH_PARENT,MATCH_PARENT);
+     dotLabel=label;dot=txt("",11,-1,true);dot.setVisibility(View.GONE);
      FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(dp(8),dp(8),Gravity.CENTER);
      lp.leftMargin=(int)(label.getPaint().measureText(names[i])/2)+dp(5);lp.bottomMargin=dp(10);
      cell.addView(dot,lp);add(tab,cell,MATCH_PARENT,40,0);
@@ -831,10 +846,10 @@ public class Main extends Activity {
   HorizontalScrollView strip=new HorizontalScrollView(this);strip.setHorizontalScrollBarEnabled(false);
   LinearLayout chips=box(false);strip.addView(chips);LinearLayout filters=box(false);add(filters,strip,0,43,1);add(b,filters,MATCH_PARENT,43,0);
   if(mode==3){
-   String tag=topic;boolean dir=topicFolder;
+   String tag=topic;boolean dir=topicFolder,branch=topicBranch;
    String followLabel=dir?"关注文件夹":"关注话题";
    if(dir){
-    TextView path=txt(ux.folderName(tag),13,GRAY,false);
+    TextView path=txt(ux.folderName(tag)+(branch||tag.equals("/")?"":" · 仅本层"),13,GRAY,false);
     ux.inline(path,"folder",16);path.setPadding(dp(14),0,dp(8),0);add(chips,path,WRAP_CONTENT,40,0);
    }
    TextView subscribe=action(followLabel,13,RED,()->{});subscribe.setEnabled(false);
@@ -843,7 +858,7 @@ public class Main extends Activity {
    });});
    subscribe.setOnClickListener(v->{
     boolean on=!v.isSelected();v.setSelected(on);subscribe.setText(on?"已关注":followLabel);
-    io.execute(()->{if(dir)s.setFollow(tag,on);else s.setFollowTag(tag,on);});toast((on?"已关注 ":"已取消关注 ")+(dir?ux.folderName(tag):"#"+tag));
+    io.execute(()->{if(dir)s.setFollow(tag,on);else s.setFollowTag(tag,on,branch);});toast((on?"已关注 ":"已取消关注 ")+(dir?ux.folderName(tag):"#"+tag));
    });
    add(filters,subscribe,dir?90:76,43,0);
   }
@@ -902,7 +917,7 @@ public class Main extends Activity {
   final HashSet<Long> inserted=new HashSet<>();
   final HashSet<Long> boundaries=new HashSet<>();
   final ArrayList<TextView> marks=new ArrayList<>();
-  View dot;TextView dotLabel;
+  TextView dot,dotLabel;
   TextView previous;
   boolean adding;
   volatile int generation;
@@ -1157,7 +1172,7 @@ public class Main extends Activity {
        Row current=available.get(r.id);
        if(current==null){modified=true;inserted.remove(r.id);continue;}
        if(current.mtime!=r.mtime||!Objects.equals(current.path,r.path)||!Objects.equals(current.samples,r.samples)||!Objects.equals(current.cover,r.cover)||!Objects.equals(current.title,r.title)){
-        if(current.lockedStyle==null){current.coverSeed=r.coverSeed;current.excerpt=Style.choose(current.samples,current.title,current.coverSeed);}r=current;modified=true;
+        if(current.lockedStyle==null){current.coverSeed=r.coverSeed;current.excerpt=Style.choose(current.samples,current.cardTitle(),current.coverSeed);}r=current;modified=true;
        }
       }
       if(mark&&!tail.isEmpty())nextMarks.add(r.id);
@@ -1186,11 +1201,13 @@ public class Main extends Activity {
    String where="1";ArrayList<String> args=new ArrayList<>();
    String scope=mode==3&&topicFolder?topic:folder;
    if(scope.equals("/"))where+=" AND instr(path,'/')=0";
+   else if(mode==3&&topicFolder&&!topicBranch){where+=" AND folder=?";args.add(scope);}
    else if(!scope.isEmpty()){where+=" AND "+Store.DIR_MATCH;args.add(scope);args.add(scope);}
-   boolean byTag=mode==3&&!topicFolder;
+   boolean byTag=mode==3&&!topicFolder&&!topicBranch;
+   if(mode==3&&!topicFolder&&topicBranch){where+=" AND "+Store.TAG_TREE;Collections.addAll(args,topic,topic,topic);}
    if(byTag){where+=" AND t.tag=?";args.add(topic);}
    if(!search.isEmpty()){where+=" AND (instr(title,?)>0 OR instr(summary,?)>0 OR instr(path,?)>0)";args.add(search);args.add(search);args.add(search);}
-   if(mode==0)where+=" AND (id IN ("+Store.FOLLOWED_IDS+") OR id IN (SELECT note FROM note_tag WHERE tag IN (SELECT tag FROM follow_tag)))";
+   if(mode==0)where+=" AND (id IN ("+Store.FOLLOWED_IDS+") OR id IN (SELECT note FROM ("+Store.FOLLOW_TAGS+")))";
    if(mode==4)where+=" AND "+Store.BOOKS;
    if(mode==7)where+=" AND saved>0";
    if(mode==2)where+=" AND review>0";
@@ -1402,6 +1419,58 @@ public class Main extends Activity {
     });
    });
   });
+ }
+ // WebView reports both text and blank areas as UNKNOWN. Probe only a
+ // stationary touch, so ordinary taps and scrolling never require a DOM walk.
+ class ReaderPress implements View.OnTouchListener,View.OnLongClickListener {
+  final Row row;final View page=root;
+  final int slop=ViewConfiguration.get(Main.this).getScaledTouchSlop();
+  float x,y;int token;boolean blank,held,handled;
+  ReaderPress(Row row,View v){this.row=row;v.setOnTouchListener(this);v.setOnLongClickListener(this);}
+  boolean nativeBlank(float x,float y){return false;}
+  final Runnable probe=()->{
+   android.webkit.WebView w=reader;
+   if(!held||w==null||page!=root||!w.isShown())return;
+   int ticket=token;
+   w.evaluateJavascript("window.readerBlank && readerBlank("+x+","+y+")",result->{
+    if(held&&ticket==token&&reader==w)blank="true".equals(result);
+   });
+  };
+  final Runnable trigger=()->{
+   if(reader!=null&&held&&blank&&!handled&&page==root&&reader.isShown())reader.performLongClick();
+  };
+  void cancel(View v){
+   held=blank=handled=false;token++;v.removeCallbacks(probe);v.removeCallbacks(trigger);
+  }
+  public boolean onTouch(View v,MotionEvent e){
+   switch(e.getActionMasked()){
+    case MotionEvent.ACTION_DOWN:
+     cancel(v);held=true;x=e.getX();y=e.getY();
+     if(v==reader){
+      int delay=ViewConfiguration.getLongPressTimeout();
+      v.postDelayed(probe,Math.min(150,delay/2));v.postDelayed(trigger,delay);
+     }else if(v==plainReader){
+      TextView t=(TextView)v;Layout l=t.getLayout();
+      if(l!=null&&!t.hasSelection()){
+       int line=l.getLineForVertical((int)y-t.getTotalPaddingTop()+t.getScrollY());
+       float u=x-t.getTotalPaddingLeft()+t.getScrollX();
+       blank=u<l.getLineLeft(line)-dp(4)||u>l.getLineRight(line)+dp(4);
+      }
+     }else blank=nativeBlank(x,y);
+     break;
+    case MotionEvent.ACTION_MOVE:
+     if(Math.abs(x-e.getX())>slop||Math.abs(y-e.getY())>slop)cancel(v);
+     break;
+    default:cancel(v);
+   }
+   return false;
+  }
+  public boolean onLongClick(View v){
+   if(!held||!blank||page!=root||!active||screen!=2||!v.isShown()||!v.hasWindowFocus())return false;
+   if(v!=reader&&v!=plainReader&&!nativeBlank(x,y))return false;
+   if(!handled){handled=true;ux.editOriginal(row);}
+   return true;
+  }
  }
  void openOriginal(Row row){
   if(!external()){blocked();return;}
@@ -1623,9 +1692,9 @@ public class Main extends Activity {
   ux.inline(folder,"folder",14);
   add(identity,title,MATCH_PARENT,WRAP_CONTENT,0);
   add(identity,folder,MATCH_PARENT,WRAP_CONTENT,0);
-  identity.setContentDescription(filename+"，"+ux.folderName(directory)+"，查看完整路径");
-  identity.setOnClickListener(v->new ViAlert(this).setTitle("笔记信息")
-    .setMessage(filename+"\n\n"+r.path).setPositiveButton("知道了",null).show());
+  NoteInfo info=new NoteInfo(ux,filename,r.path);
+  identity.setContentDescription(filename+"，"+ux.folderName(directory)+"，查看笔记信息和完整路径");
+  identity.setOnClickListener(v->info.open());
   add(bar,identity,0,WRAP_CONTENT,1);spaceHorizontal(bar,6);
   TextView follow=action("关注",13,RED,()->{});GradientDrawable pill=bg(WHITE,20);pill.setStroke(dp(1),RED);follow.setBackground(pill);
   follow.setEnabled(false);
@@ -1641,18 +1710,18 @@ public class Main extends Activity {
    toast((f?"已关注文件夹 · ":"已取消关注 · ")+ux.folderName(directory));
   });
   follow.setContentDescription("关注文件夹 "+leaf);add(bar,follow,76,38,0);spaceHorizontal(bar,4);add(bar,ux.icon("more",BLACK,"更多操作",()->ux.more(r)),48,48,0);spaceHorizontal(bar,4);bar.setMinimumHeight(dp(54));add(b,bar,MATCH_PARENT,WRAP_CONTENT,0);
-  ScrollView scroll=new ScrollView(this);LinearLayout article=box(true);scroll.addView(article);add(b,scroll,MATCH_PARENT,0,1);
+  ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);LinearLayout article=box(true);article.setGravity(Gravity.TOP);scroll.addView(article);add(b,scroll,MATCH_PARENT,0,1);
   Experience.Discussion discussion=ux.new Discussion(r,b,scroll,focus);
   discussion.controls(b);show(b,2);readingScroll=scroll;restoreY=0;recoveries=0;
   add(article,txt("正在读取…",15,GRAY,false),MATCH_PARENT,100,0);
   io.execute(()->{
-   String content;Store.LinkNote missing=null;
-   try{String raw=s.raw(r.doc,131072);r.createdDate=Notes.creationDate(raw);content=Notes.body(raw);s.trails.record(r.id);}
+   String content,metadata=null;Store.LinkNote missing=null;
+   try{String raw=s.raw(r.doc,131072);r.createdDate=Notes.creationDate(raw);metadata=Notes.front(raw);content=Notes.body(raw);s.trails.record(r.id);}
    catch(Exception e){missing=s.unavailable(r,e instanceof FileNotFoundException);content="文件暂不可用，以下为缓存摘要。\n\n"+r.summary;}
-   Store.LinkNote lost=missing;String body=content;List<String> tags=s.tags(r.id);
+   Store.LinkNote lost=missing;String body=content,front=metadata;List<String> tags=s.tags(r.id);
    runOnUiThread(()->{
     if(root!=b)return;
-    article.removeAllViews();
+    info.loaded(front);article.removeAllViews();
     LinearLayout inner=box(true);inner.setPadding(dp(16),dp(16),dp(16),dp(32));add(article,inner,MATCH_PARENT,WRAP_CONTENT,0);
 
     if(lost!=null){
@@ -1662,7 +1731,36 @@ public class Main extends Activity {
      }),"link",18);
      link.setBackground(bg(soft,14));add(inner,link,MATCH_PARENT,48,0);space(inner,12);
     }
-    add(inner,richText(r,body),MATCH_PARENT,WRAP_CONTENT,0);
+    if(front!=null){
+     LinearLayout prose=box(true);prose.setPadding(dp(16),dp(16),dp(16),0);
+     article.addView(prose,0,new LinearLayout.LayoutParams(MATCH_PARENT,WRAP_CONTENT));
+     inner.setPadding(dp(16),0,dp(16),dp(72));
+     // Child controls and WebView get first refusal. Only unclaimed space
+     // reaches the article; recheck after asynchronous layout changes.
+     new ReaderPress(r,article){
+      boolean nativeBlank(float x,float y){
+       discussion.jump=false;
+       if(article.isLayoutRequested()||inner.isLayoutRequested())return false;
+       if(y<prose.getBottom())return y<prose.getPaddingTop()||x<prose.getPaddingLeft()||x>=prose.getWidth()-prose.getPaddingRight();
+       float localY=y-inner.getTop(),localX=x-inner.getLeft();
+       for(int i=0;i<inner.getChildCount();i++){
+        View child=inner.getChildAt(i);
+        if(localY<child.getTop()||localY>=child.getBottom())continue;
+        float u=localX-child.getLeft();
+        if(child==discussion.box)return discussion.blank(u,localY-child.getTop());
+        if(child instanceof TextView){
+         TextView label=(TextView)child;Layout l=label.getLayout();
+         if(l==null)return false;
+         int line=l.getLineForVertical((int)localY-child.getTop()-label.getTotalPaddingTop());
+         return u<l.getLineLeft(line)-dp(6)||u>l.getLineRight(line)+dp(6);
+        }
+        return u<0||u>=child.getWidth();
+       }
+       return true;
+      }
+     };
+     add(prose,richText(r,body),MATCH_PARENT,WRAP_CONTENT,0);
+    }else add(inner,richText(r,body,false),MATCH_PARENT,WRAP_CONTENT,0);
     if(!tags.isEmpty()){
      HorizontalScrollView tagStrip=new HorizontalScrollView(this);LinearLayout labels=box(false);tagStrip.addView(labels);
      for(String tag:tags)add(labels,action("  #"+tag+"  ",15,RED,()->{topicSearch="";topicFeed(tag);}),WRAP_CONTENT,44,0);
@@ -1721,29 +1819,32 @@ public class Main extends Activity {
   android.webkit.WebView old=reader;reader=null;old.stopLoading();old.destroy();
  }
  String rgb(int c){return String.format(Locale.ROOT,"#%06x",c&0xffffff);}
- View richText(Row row,String body){
+ View richText(Row row,String body){return richText(row,body,true);}
+ View richText(Row row,String body,boolean editable){
   String source=body;
-  String heading=Notes.title(row.title,row.path);
+  String heading=row.cardTitle();
   String plain=body.startsWith("# "+heading+"\n")||body.equals("# "+heading)?body:heading+"\n\n"+body;
-  TextView fallback=plainReader=txt(plain,readingSize,readerInk,false);fallback.setBackgroundColor(readerPaper);fallback.setGravity(Gravity.START);fallback.setTextIsSelectable(true);
+  TextView fallback=plainReader=txt(plain,readingSize,readerInk,false);fallback.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,notePixels());fallback.setBackgroundColor(readerPaper);fallback.setGravity(Gravity.START);fallback.setTextIsSelectable(true);
   FrameLayout frame=new FrameLayout(this);
+  if(editable)new ReaderPress(row,fallback);
   frame.addView(fallback,new FrameLayout.LayoutParams(MATCH_PARENT,WRAP_CONTENT));
   recoverReader=()->{
    if(!active||plainReader!=fallback||!(frame.getParent() instanceof ViewGroup)||recoveries>=2)return;
    recoveries++;restoreY=readingY();
    ViewGroup parent=(ViewGroup)frame.getParent();int index=parent.indexOfChild(frame);
    ViewGroup.LayoutParams lp=frame.getLayoutParams();closeReader();parent.removeView(frame);
-   parent.addView(richText(row,body),index,lp);
+   parent.addView(richText(row,body,editable),index,lp);
   };
   try{
    android.webkit.WebView web=new android.webkit.WebView(this);reader=web;
+   if(editable)new ReaderPress(row,web);
    web.setBackgroundColor(readerPaper);
    web.setVisibility(View.INVISIBLE);
    android.webkit.WebSettings settings=web.getSettings();
    settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);
    settings.setAllowFileAccessFromFileURLs(false);settings.setAllowUniversalAccessFromFileURLs(false);
    settings.setBlockNetworkLoads(true);settings.setJavaScriptEnabled(true);
-   settings.setTextZoom(100);settings.setDomStorageEnabled(false);
+   settings.setTextZoom(noteZoom());settings.setDomStorageEnabled(false);
    String encoded=android.util.Base64.encodeToString(source.getBytes(java.nio.charset.StandardCharsets.UTF_8),android.util.Base64.NO_WRAP);
    List<String> paths=Notes.images(source);Store owner=store;
    String names=android.util.Base64.encodeToString(new org.json.JSONArray(paths).toString().getBytes(java.nio.charset.StandardCharsets.UTF_8),android.util.Base64.NO_WRAP);
