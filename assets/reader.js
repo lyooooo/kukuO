@@ -160,6 +160,11 @@ async function displayNote(base,theme){
  document.body.className='is-mobile is-phone mod-android is-android '+(theme.follow?'follow ':'')+(theme.dark?'theme-dark':'theme-light');
  if(theme.classes)for(const token of theme.classes.split(' '))if(/^[a-zA-Z_][\w-]*$/.test(token))document.body.classList.add(token);
  document.getElementById('vault-theme').textContent=theme.css?decode(theme.css):'';
+ const family=new Map([['0','serif'],['1','sans-serif'],['2','monospace'],['3','cursive'],['round','KukuRound,sans-serif'],['local','KukuLocal,sans-serif']]).get(theme.face);
+ for(const prop of ['font-family','--font-text']){
+  if(family)main.style.setProperty(prop,family,'important');
+  else main.style.removeProperty(prop);
+ }
  main.textContent=src;
  const md=window.markdownit({html:false,breaks:true,linkify:false,typographer:false});
  const names=theme.names?JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(theme.names),c=>c.charCodeAt(0)))):[];
@@ -331,7 +336,7 @@ async function displayNote(base,theme){
    }
   }catch(e){/* Keep source on unsupported WebView versions. */}
  }
- if(theme.shell&&document.fonts){
+ if((theme.shell||family)&&document.fonts){
   main.getBoundingClientRect();
   await Promise.race([document.fonts.ready,new Promise(resolve=>setTimeout(resolve,600))]);
  }
@@ -403,7 +408,9 @@ function exportBlocks(){
    if(rect.height<=0)continue;
    push(rect,kind,plain);
    // Plain quotes can reflow on the card. Capture complex embeds intact.
-   if(el.tagName==='BLOCKQUOTE'&&kind.trim()&&
+   if(/^H[1-6]$/.test(el.tagName)&&!el.classList.contains('inline-title')){
+    rows[rows.length-1].push(Number(el.tagName[1]));
+   }else if(el.tagName==='BLOCKQUOTE'&&kind.trim()&&
       !el.querySelector('*:not(p,br,strong,b,em,i,a,del,s)')){
     rows[rows.length-1].push(el.innerHTML);
    }else if(el.tagName==='HR')rows[rows.length-1].push('');

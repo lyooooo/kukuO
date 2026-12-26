@@ -60,11 +60,42 @@ class Store {
   db.execSQL("INSERT OR IGNORE INTO follow_update SELECT 1,tag,note FROM note_tag WHERE note=? AND tag IN (SELECT tag FROM follow_tag)",new Object[]{id});
   db.execSQL("INSERT OR IGNORE INTO follow_update SELECT 1,b.tag,t.note FROM note_tag t JOIN follow_branch b ON "+CHILD_TAG+" WHERE t.note=?",new Object[]{id});
  }
+ final FileBirth birthProbe=new FileBirth();
  final Uri tree;
  final ContentResolver cr;
  final SQLiteDatabase db;
  volatile boolean stopped,paused,unknownImageStamp;
  volatile long last,notesRevision,imageRevision;
+ // No recurring timer or read log. Compare two ordinary, complete scans only
+ // after a successful explicit handoff to the local Obsidian app.
+ volatile long scannedFrom;
+ volatile NightWindow handoff;
+ static final class NightWindow {
+  final long note,opened,baseline;
+  final String doc;
+  final java.time.ZoneId zone=java.time.ZoneId.systemDefault();
+  NightWindow(long note,String doc,long opened,long baseline){
+   this.note=note;this.doc=doc;this.opened=opened;this.baseline=baseline;
+  }
+  java.time.ZonedDateTime local(long t){return java.time.Instant.ofEpochMilli(t).atZone(zone);}
+  boolean valid(long modified,long now){
+   return baseline>0&&baseline<=opened&&opened<modified&&modified<=now&&now-baseline<=900000
+    &&zone.equals(java.time.ZoneId.systemDefault())&&local(now).getHour()<5
+    &&local(baseline).toLocalDate().equals(local(now).toLocalDate());
+  }
+ }
+ void openedInObsidian(Row r){
+  long t=System.currentTimeMillis();
+  handoff=!r.board()&&scannedFrom>0&&t-scannedFrom<=900000&&java.time.LocalTime.now().getHour()<5?
+   new NightWindow(r.id,r.doc,t,scannedFrom):null;
+ }
+ boolean newBody(NightWindow window,String path,byte[] key){
+  if(key==null)return false;
+  try(Cursor c=db.rawQuery("SELECT body_key,mtime FROM item WHERE id=? AND doc=? AND path=? AND miss=0 AND hidden=0",
+      new String[]{""+window.note,window.doc,path})){
+   return c.moveToFirst()&&!c.isNull(0)&&c.getLong(1)>0&&c.getLong(1)<window.opened&&!Arrays.equals(key,c.getBlob(0));
+  }
+ }
  static final Pattern IMAGE_EXT=Pattern.compile(".+\\.(png|jpe?g|gif|webp|bmp|heic)");
  static boolean unchanged(SQLiteStatement stmt,String doc,long mt,long bytes,String path){
   stmt.bindString(1,doc);stmt.bindLong(2,mt);stmt.bindLong(3,bytes);stmt.bindString(4,path);
@@ -128,6 +159,7 @@ class Store {
     for(String d:dirs)db.execSQL("INSERT INTO excluded VALUES(?)",new Object[]{d});
     db.execSQL("UPDATE item SET hidden=0 WHERE hidden=1");
     for(String d:dirs)db.execSQL("UPDATE item SET hidden=1 WHERE path>=? AND path<?",new Object[]{d+"/",d+"0"});
+    for(String d:dirs)db.execSQL("DELETE FROM annual_board WHERE path>=? AND path<?",new Object[]{d+"/",d+"0"});
     db.execSQL("DELETE FROM meta");db.setTransactionSuccessful();
    }finally{db.endTransaction();}
    last=0;excluded=new HashSet<>(dirs);notesRevision++;
@@ -144,7 +176,14 @@ class Store {
   name=title;
   db=SQLiteDatabase.openOrCreateDatabase(new File(c.getNoBackupFilesDir(),key+".db"),null);
   db.enableWriteAheadLogging();
+  db.execSQL("CREATE TABLE IF NOT EXISTS annual_board(path TEXT PRIMARY KEY,mtime INTEGER NOT NULL)");
+  try(Cursor columns=db.rawQuery("SELECT * FROM annual_board LIMIT 0",null)){
+   if(columns.getColumnIndex("btime")<0)db.execSQL("ALTER TABLE annual_board ADD COLUMN btime INTEGER");
+   if(columns.getColumnIndex("first_day")<0)db.execSQL("ALTER TABLE annual_board ADD COLUMN first_day INTEGER");
+  }
+  db.execSQL("CREATE TABLE IF NOT EXISTS annual_night(year INTEGER PRIMARY KEY,note INTEGER NOT NULL)");
   db.execSQL("CREATE TABLE IF NOT EXISTS item(id INTEGER PRIMARY KEY,doc TEXT UNIQUE,path TEXT,folder TEXT,title TEXT,summary TEXT,cover TEXT,mtime INTEGER,bytes INTEGER,miss INTEGER DEFAULT 0,liked INTEGER DEFAULT 0,saved INTEGER DEFAULT 0,comment TEXT DEFAULT '',review INTEGER DEFAULT 0)");
+  db.execSQL("CREATE TRIGGER IF NOT EXISTS annual_forget AFTER DELETE ON item BEGIN DELETE FROM annual_night WHERE note=OLD.id; END");
   db.execSQL("CREATE INDEX IF NOT EXISTS channel ON item(folder,id)");
   db.execSQL("CREATE INDEX IF NOT EXISTS recent ON item(mtime DESC,id DESC)");
   db.execSQL("CREATE INDEX IF NOT EXISTS review ON item(review,id)");
@@ -269,6 +308,10 @@ class Store {
   // considers pairs that older versions have already split into two rows.
   db.execSQL("CREATE TABLE IF NOT EXISTS rename_pending(note INTEGER PRIMARY KEY,fresh INTEGER NOT NULL)");
   try(Cursor columns=db.rawQuery("SELECT * FROM item LIMIT 0",null)){
+   if(columns.getColumnIndex("btime")<0)db.execSQL("ALTER TABLE item ADD COLUMN btime INTEGER");
+   if(columns.getColumnIndex("first_day")<0)db.execSQL("ALTER TABLE item ADD COLUMN first_day INTEGER");
+   if(columns.getColumnIndex("birth")<0)db.execSQL("ALTER TABLE item ADD COLUMN birth INTEGER");
+   if(columns.getColumnIndex("album")<0)db.execSQL("ALTER TABLE item ADD COLUMN album INTEGER");
    if(columns.getColumnIndex("body_key")<0){
     db.beginTransactionNonExclusive();
     try{
@@ -543,8 +586,12 @@ class Store {
  }
  Uri uri(String doc){return DocumentsContract.buildDocumentUriUsingTree(tree,doc);}
  String read(String doc,int limit)throws IOException{return Notes.body(raw(doc,limit));}
- String raw(String doc,int limit)throws IOException{
-  InputStream stream=cr.openInputStream(uri(doc));
+ String raw(String doc,int limit)throws IOException{return raw(doc,limit,null);}
+ long boardBirth(String doc){
+  return FileBirth.document(this,doc);
+ }
+ String raw(String doc,int limit,ContentValues metadata)throws IOException{
+  InputStream stream=FileBirth.indexed(this,doc,metadata);
   if(stream==null)throw new IOException("No document stream");
   try(Reader in=new InputStreamReader(stream,StandardCharsets.UTF_8)){
    char[] buf=new char[4096];StringBuilder b=new StringBuilder();
@@ -557,7 +604,7 @@ class Store {
   }
  }
  // Positional reads avoid loading entire long notes. Pipes fall back to the preview.
- String sample(String doc,String preview,long bytes){
+ String sample(String doc,String preview,long bytes,Notes.Templates rules){
   if(preview.length()>=130000&&bytes>131072){
    try(InputStream stream=cr.openInputStream(uri(doc))){
     if(stream instanceof FileInputStream){
@@ -568,14 +615,14 @@ class Store {
       if(f.read(buf,offset)>0){
        buf.flip();
        String part=StandardCharsets.UTF_8.decode(buf).toString().replace("\ufffd","");
-       String found=Notes.excerpts(part,rand);
+       String found=Notes.excerptsBody(part,rand,rules);
        if(!found.isEmpty())return found;
       }
      }
     }
    }catch(IOException|RuntimeException ignored){}
   }
-  return Notes.excerpts(preview,rand);
+  return Notes.excerptsBody(preview,rand,rules);
  }
  // One indexed read for a page. Do not copy attachment or font bytes into SQLite.
  void loadCovers(Collection<Row> rows){
@@ -588,9 +635,25 @@ class Store {
   if(ids.length()==0)return;
   try(Cursor c=db.rawQuery("SELECT note,style,excerpt,seed,manual,start_offset,end_offset FROM note_cover WHERE note IN ("+ids+")",null)){
    while(c.moveToNext()){
-    Row r=lookup.get(c.getLong(0));r.lockedStyle=c.getString(1);r.excerpt=c.getString(2);r.coverSeed=c.getLong(3);r.manual=c.getInt(4)!=0;r.start=c.getInt(5);r.end=c.getInt(6);
+    Row r=lookup.get(c.getLong(0));r.priorSeed=-1;r.lockedStyle=c.getString(1);r.excerpt=c.getString(2);r.coverSeed=c.getLong(3);r.manual=c.getInt(4)!=0;r.start=c.getInt(5);r.end=c.getInt(6);
    }
   }
+ }
+ // One eligibility check per draw. Keep the prior pin until the new card is actually shown.
+ void markForReroll(List<Row> rows,long seed){
+  Map<Long,Row> byId=new HashMap<>();
+  for(Row r:rows)if(r.cover==null&&!r.manual&&r.lockedStyle!=null&&r.coverSeed!=seed)byId.put(r.id,r);
+  if(byId.isEmpty())return;
+  String sql="SELECT i.id FROM item i WHERE i.id IN ("+android.text.TextUtils.join(",",byId.keySet())+") AND "+UNTOUCHED;
+  try(Cursor c=db.rawQuery(sql,null)){
+   while(c.moveToNext()){
+    Row r=byId.get(c.getLong(0));r.priorSeed=r.coverSeed;
+   }
+  }
+ }
+ void repin(Row r,String json,String text,long seed){
+  db.execSQL("UPDATE note_cover SET style=?,excerpt=?,seed=? WHERE note=? AND manual=0 AND seed=? AND EXISTS(SELECT 1 FROM item i WHERE i.id=? AND "+UNTOUCHED+")",
+   new Object[]{json,text,seed,r.id,r.priorSeed,r.id});
  }
  void pin(long note,String style,String excerpt,long seed,boolean edit){
   if(edit)saveCover(note,style,excerpt,seed,true,-1,-1);
@@ -637,13 +700,18 @@ class Store {
  static class Row{
   volatile long shelf=-1;
   String lockedStyle;
-  boolean manual;int start=-1,end=-1;long coverSeed=-1;long id,mtime,reviewTime,savedTime;String createdDate="",samples,excerpt;String doc,path,folder,title,summary,cover,comment; boolean liked,saved;
+  long priorSeed=-1;boolean manual;int start=-1,end=-1;long coverSeed=-1;long id,mtime,reviewTime,savedTime;String createdDate="",samples,excerpt;String doc,path,folder,title,summary,cover,comment; boolean liked,saved;
+  // Annual-only Canvas projection. Negative keys cannot alias a Markdown row.
+  Row(long boardId,String name,long modified){
+   id=boardId;path=name;mtime=modified;folder=dir();title=cardTitle();
+  }
+  boolean board(){return id<0;}
   Row(Cursor c){
-   id=c.getLong(0);doc=c.getString(1);path=c.getString(2);folder=c.getString(3);title=Notes.title(c.getString(4),path);summary=c.getString(5);cover=c.getString(6);mtime=c.getLong(7);liked=c.getInt(10)!=0;saved=c.getLong(11)!=0;comment=c.getString(12);reviewTime=c.getLong(13);samples=c.getString(14);savedTime=c.getLong(11);
+   id=c.getLong(0);doc=c.getString(1);path=c.getString(2);folder=c.isNull(3)?dir():c.getString(3);title=Notes.title(c.getString(4),path);summary=c.getString(5);cover=c.getString(6);mtime=c.getLong(7);liked=c.getInt(10)!=0;saved=c.getLong(11)!=0;comment=c.getString(12);reviewTime=c.getLong(13);samples=c.getString(14);savedTime=c.getLong(11);
   }
   // Keep indexed H1 for search. The displayed title always follows the file.
-  String cardTitle(){return Notes.title(null,path);}
-  String dir(){int i=path.lastIndexOf('/');return i<0?"":path.substring(0,i);}
+  String cardTitle(){return board()?path.substring(path.lastIndexOf('/')+1,path.length()-7):Notes.title(null,path);}
+  String dir(){int i=path==null?-1:path.lastIndexOf('/');return i<0?"":path.substring(0,i);}
  }
  long count(){return DatabaseUtils.longForQuery(db,"SELECT count(*) FROM item WHERE hidden=0 AND miss<2",null);}
  List<Row> query(String where,String...args){
@@ -807,10 +875,11 @@ class Store {
   return result;
  }
  static class Topic extends Hot {
-  final String source,cover;final int folders;
+  final String source,cover,searchName;final int folders;
   Topic(Cursor c){
    super(c.getString(0),c.getInt(1),c.getInt(6)==1);
    folders=c.getInt(2);source=c.getString(3);cover=c.getString(4);
+   searchName=(folder&&tag.equals("/")?"根目录":tag).toLowerCase(Locale.ROOT);
   }
  }
  static final String TOPICS="SELECT t.tag,count(*),count(DISTINCT n.folder),n.path,n.cover,max(n.cover IS NOT NULL),0 FROM note_tag t JOIN item n ON n.id=t.note WHERE n.hidden=0 AND n.miss<2 GROUP BY t.tag";
@@ -863,9 +932,17 @@ class Store {
   ArrayDeque<String[]> q=new ArrayDeque<>();
   q.add(new String[]{DocumentsContract.getTreeDocumentId(tree),"",""});
   Map<String,Counts> totals=new TreeMap<>();
+  birthProbe.reset();
+  Map<String,Long> boards=new HashMap<>(),boardDates=new HashMap<>(),previous=new HashMap<>();
+  if(!deep)try(Cursor c=db.rawQuery("SELECT path,mtime FROM annual_board WHERE mtime>0 AND btime IS NOT NULL",null)){
+   while(c.moveToNext())previous.put(c.getString(0),c.getLong(1));
+  }
   HashSet<String> dirs=new HashSet<>();
   String[] projection={Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE,Document.COLUMN_LAST_MODIFIED,Document.COLUMN_SIZE};
   int changed=0,errors=0;boolean notified=false;unknownImageStamp=deep;
+  long started=System.currentTimeMillis(),nightStamp=0;
+  NightWindow window=deep||verifyNow?null:handoff;
+  scannedFrom=0;handoff=null;
   // Disk-backed scratch inventory. All statements use short transactions, no open transaction during SAF reads.
   boolean verifyMissing=verifyNow||System.currentTimeMillis()-last>=900000;
   db.execSQL("CREATE TABLE IF NOT EXISTS seen(doc TEXT PRIMARY KEY) WITHOUT ROWID");
@@ -892,6 +969,13 @@ class Store {
      String path=d[1]+n;
      if(Document.MIME_TYPE_DIR.equals(c.getString(2))){q.add(new String[]{doc,path+"/",skipNotes||excluded.contains(path)?"skip":""});continue;}
      String lower=n.toLowerCase(Locale.ROOT);boolean md=lower.endsWith(".md");
+     if(lower.endsWith(".canvas")){
+      if(!skipNotes&&(vault==null||!vault.isTemplate(path))){
+       long time=c.getLong(3);boards.put(path,time);
+       if(!Objects.equals(previous.get(path),time))boardDates.put(path,boardBirth(doc));
+      }
+      continue;
+     }
      if(!md&&!IMAGE_EXT.matcher(lower).matches())continue;
      if(md)counts.notes++;else counts.pictures++;
      if(md&&skipNotes){
@@ -909,20 +993,25 @@ class Store {
       v.put("doc",doc);v.put("path",path);v.put("mtime",mt);v.put("bytes",sz);v.put("miss",0);v.put("hidden",0);
       if(md){
        String s;boolean fullLengthAtLimit;
-       try{String full=raw(doc,131072);fullLengthAtLimit=full.length()==131072;s=Notes.body(full);
+       try{String full=raw(doc,131072,v);fullLengthAtLimit=full.length()==131072;s=Notes.body(full);
+        v.put("birth",Notes.birth(full));
+        v.put("album",Notes.album(s)?1:0);
         v.put("tagged",2);v.put("_tags",String.join("\n",Notes.tags(full)));
        }catch(Exception e){errors++;continue;}
-       v.put("samples",sample(doc,s,sz));
+       Vault current=vault;
+       v.put("samples",sample(doc,s,sz,current==null||current.isTemplate(path)?null:current.templates));
        String text=s.replaceFirst("^# +[^\\n]*","").trim();
        // Reuse the bounded preview. Never treat a truncated prefix as a full match.
        if(text.isEmpty()||fullLengthAtLimit)v.putNull("body_key");
        else v.put("body_key",bodyKey(text));
+       if(window!=null&&window.doc.equals(doc)&&window.valid(mt,started)
+          &&newBody(window,path,v.getAsByteArray("body_key")))nightStamp=mt;
        Matcher h=Notes.HEAD.matcher(s);
        String title=h.find()?h.group(1).trim():n.substring(0,n.length()-3);
        v.put("title",Notes.cut(title,180));
        v.put("folder",d[1].isEmpty()?name:d[1].substring(0,d[1].length()-1));
        v.put("summary",Notes.cut(Notes.plain(text),160));
-       List<String> imgs=Notes.images(s);v.put("cover",imgs.isEmpty()?null:imgs.get(0));
+       v.put("cover",Notes.firstImage(s));
        notes.add(v);changed++;
       }else{if(mt<=0||sz<0)unknownImageStamp=true;v.put("base",n);pics.add(v);}
      }
@@ -944,6 +1033,8 @@ class Store {
    db.beginTransactionNonExclusive();
    try{
     if(arrivals)reconcileRenames();
+    syncBoards(boards,boardDates,arrivals,now);
+    if(arrivals)db.execSQL("DELETE FROM rename_pending");
     // A recent successful scan may flag a missing file, but only the
     // periodic verification may promote a first miss to a hidden row.
     if(!verifyMissing){
@@ -961,6 +1052,55 @@ class Store {
     db.setTransactionSuccessful();
    }finally{db.endTransaction();}
    if(verifyMissing)last=now;
+   if(window!=null&&changed==1&&window.valid(nightStamp,now))
+    db.execSQL("INSERT OR IGNORE INTO annual_night(year,note) VALUES(?,?)",new Object[]{window.local(now).getYear(),window.note});
+   scannedFrom=started;
+  }
+ }
+ // Publish only after a complete scan. No board JSON, nodes or referenced
+ // media enter the Markdown index. Keep unchanged rows across scans.
+ // One nullable SQLite integer per file (local epoch day). The first
+ // successful scan establishes the baseline. Never synthesize a file birth.
+ static long observationDay(long baseline,long now,long arrivals){
+  if(baseline<=0||baseline>now||arrivals==0||arrivals>=50)return 0;
+  return java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toEpochDay();
+ }
+ void syncBoards(Map<String,Long> boards,Map<String,Long> dates,boolean arrivals,long now){
+  int added=boards.size();
+  Set<String> changed=new HashSet<>();
+  ArrayList<String> removed=new ArrayList<>();
+  try(Cursor c=db.rawQuery("SELECT path,mtime,btime FROM annual_board",null)){
+   while(c.moveToNext()){
+    String path=c.getString(0);Long time=boards.get(path);
+    if(time==null)removed.add(path);
+    else{
+     added--;
+     if(time==c.getLong(1)&&(!dates.containsKey(path)||!c.isNull(2)&&dates.get(path)==c.getLong(2)))boards.remove(path);
+     else changed.add(path);
+    }
+   }
+  }
+  long fresh=arrivals&&last>0?DatabaseUtils.longForQuery(db,
+   "SELECT count(*) FROM (SELECT 1 FROM rename_pending WHERE fresh=1 LIMIT 50)",null):0;
+  long day=observationDay(last,now,fresh+added);
+  // Only genuinely new live IDs remain after relinking. Old imports,
+  // concurrent losses and incomplete scans must not acquire a new birthday.
+  if(day!=0&&fresh>0){
+   db.execSQL("UPDATE item SET first_day=? WHERE id IN (SELECT note FROM rename_pending WHERE fresh=1) "+
+    "AND first_day IS NULL AND hidden=0 AND miss=0 AND doc IN (SELECT doc FROM seen) "+
+    "AND (mtime=0 OR mtime BETWEEN ? AND ?) AND NOT EXISTS "+
+    "(SELECT 1 FROM item AS prior WHERE prior.hidden=0 AND prior.miss=0 AND prior.doc NOT IN (SELECT doc FROM seen))",
+    new Object[]{day,last-999,now});
+  }
+  for(String path:removed)db.delete("annual_board","path=?",new String[]{path});
+  for(Map.Entry<String,Long> e:boards.entrySet()){
+   String path=e.getKey();long time=e.getValue();
+   if(changed.contains(path)){
+    db.execSQL("UPDATE annual_board SET mtime=?,btime=? WHERE path=?",new Object[]{time,dates.get(path),path});
+   }else{
+    boolean record=day!=0&&removed.isEmpty()&&(time==0||time>=last-999&&time<=now);
+    db.execSQL("INSERT INTO annual_board(path,mtime,btime,first_day) VALUES(?,?,?,?)",new Object[]{path,time,dates.get(path),record?day:null});
+   }
   }
  }
  static byte[] bodyKey(String text){
@@ -975,6 +1115,10 @@ class Store {
   "+4*(i.saved>0)+8*EXISTS(SELECT 1 FROM annotation WHERE note=i.id)"+
   "+16*EXISTS(SELECT 1 FROM note_cover WHERE note=i.id AND manual=1)"+
   "+32*(i."+BOOKS+"))";
+ static final String UNTOUCHED="i.review=0 AND i.liked=0 AND i.saved=0 AND coalesce(i.comment,'')='' "+
+  "AND NOT EXISTS(SELECT 1 FROM annotation WHERE note=i.id) "+
+  "AND NOT EXISTS(SELECT 1 FROM filing WHERE note=i.id) "+
+  "AND NOT EXISTS(SELECT 1 FROM bookmark b WHERE (b.dir=0 AND b.path=i.path) OR (b.dir=1 AND i.path>=b.path||'/' AND i.path<b.path||'0'))";
  static final String LOST="i.hidden=0 AND i.miss>0 AND "+FLAGS+">0";
  long missingCount(){return missingCount(0);}
  int plainCount(){
@@ -1180,6 +1324,7 @@ class Store {
     db.execSQL("UPDATE OR IGNORE filing SET note=? WHERE note=?",args);
     db.execSQL("DELETE FROM note_cover WHERE note=? AND manual=0 AND EXISTS(SELECT 1 FROM note_cover WHERE note=? AND manual=1)",args);
     db.execSQL("UPDATE OR IGNORE note_cover SET note=? WHERE note=?",args);
+    db.execSQL("UPDATE item SET first_day=(SELECT first_day FROM item WHERE id=?) WHERE id=?",new Object[]{old.id,target.id});
     db.execSQL("UPDATE item SET liked=max(liked,(SELECT liked FROM item WHERE id=?)),saved=max(saved,(SELECT saved FROM item WHERE id=?)),review=max(review,(SELECT review FROM item WHERE id=?)) WHERE id=?",
      new Object[]{old.id,old.id,old.id,target.id});
     for(String table:new String[]{"note_cover","note_tag","cover_phrase","phrase_pending","follow_update","rename_pending"})
@@ -1208,13 +1353,12 @@ class Store {
    }
    for(long[] pair:pairs)relink(pair[0],pair[1]);
   }
-  db.execSQL("DELETE FROM rename_pending");
  }
  void relink(long old,long next){
   String[] args={Long.toString(old),Long.toString(next)};
   // Older indexes and long notes only have a preview. Require corroborating
   // file metadata as well. Never match on title or timestamps alone.
-  String query="SELECT n.doc,n.path,n.folder,n.title,n.summary,n.cover,n.mtime,n.bytes,n.samples,n.tagged,n.body_key,"+
+  String query="SELECT n.doc,n.path,n.folder,n.title,n.summary,n.cover,n.mtime,n.bytes,n.samples,n.tagged,n.body_key,n.birth,n.album,n.btime,"+
    "max(o.review,n.review) AS review,max(o.saved,n.saved) AS saved,max(o.liked,n.liked) AS liked "+
    "FROM item o,item n JOIN rename_pending p ON p.note=n.id WHERE o.id=? AND n.id=? "+
    "AND (p.fresh=1 OR o.miss>0) AND (o.miss<2 OR (o.mtime>0 AND o.mtime=n.mtime)) "+

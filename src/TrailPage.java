@@ -30,9 +30,7 @@ final class TrailPage {
    LinearLayout first=x.row();first.setBackground(a.bg(a.WHITE,16));x.pad(first,16,5);
    x.add(first,x.tintIcon("clock"),24,30);a.spaceHorizontal(first,12);
    x.add(first,x.text("记录足迹",15,a.BLACK,false),0,48);
-   Switch toggle=new Switch(a);toggle.setChecked(on);
-   toggle.setThumbTintList(new android.content.res.ColorStateList(new int[][]{{android.R.attr.state_checked},{}},new int[]{a.RED,a.GRAY}));
-   toggle.setTrackTintList(android.content.res.ColorStateList.valueOf((a.RED&0xffffff)|0x44000000));toggle.setContentDescription("记录足迹");
+   Switch toggle=a.toggle("记录足迹",on);first.setOnClickListener(v->toggle.toggle());
    toggle.setOnCheckedChangeListener((b,v)->{on=v;preview(false);});x.add(first,toggle,56,48);x.put(body,first);
    options=x.group(body,"保留上限");a.space(body,12);info=x.label("");x.put(body,info);
    a.space(body,12);notice=x.col();notice.setVisibility(View.GONE);x.pad(notice,16,14);notice.setBackground(a.bg(a.soft,14));x.put(body,notice);

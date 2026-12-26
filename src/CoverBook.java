@@ -48,24 +48,20 @@ final class CoverBook {
   return b.toString();
  }
  void read(InputStream stream,java.util.function.BooleanSupplier stopped)throws IOException{
-  boolean first=true,yaml=false,comment=false;String fence=null;
+  boolean first=true,yaml=false;Notes.CoverSource source=new Notes.CoverSource();
   try(BufferedReader r=new BufferedReader(new InputStreamReader(stream,StandardCharsets.UTF_8))){
    String l;
    while(!stopped.getAsBoolean()&&(l=r.readLine())!=null){
     String t=l.trim();
     if(first){first=false;if(t.replace("\ufeff","").equals("---")){yaml=true;continue;}}
-    if(yaml){if(t.equals("---"))yaml=false;continue;}
-    if(fence!=null){if(t.startsWith(fence))fence=null;continue;}
-    if(t.startsWith("```")||t.startsWith("~~~")||t.equals("$$")){fence=t.substring(0,Math.min(t.length(),3));continue;}
-    if(comment||t.contains("%%")){
-     StringBuilder keep=new StringBuilder();int start=0,end;
-     while((end=t.indexOf("%%",start))>=0){if(!comment)keep.append(t,start,end);comment=!comment;start=end+2;}
-     if(!comment)keep.append(t.substring(start));t=keep.toString().trim();
-    }
+    if(yaml){if((l.startsWith("---")||l.startsWith("..."))&&(t.equals("---")||t.equals("...")))yaml=false;continue;}
+    Notes.Pool values=t.contains("::")||t.contains("：：")?new Notes.Pool(new Random(0)):null;
+    t=source.line(t,values);
+    if(t.isEmpty()&&values!=null)t=values.result();
     if(t.isEmpty()||t.startsWith("<")||t.indexOf('|')!=t.lastIndexOf('|'))continue;
     String item=Notes.listItem(t);
     if(item!=null)append(item);
-    else if(!Notes.NOISE.matcher(t).find())append(Notes.cleanText(Notes.HEADING.matcher(t).replaceFirst("")).trim());
+    else if(!Notes.NOISE.matcher(t).find())append(Notes.coverText(Notes.cleanText(Notes.HEADING.matcher(t).replaceFirst(""))));
    }
   }
   finish();

@@ -41,18 +41,49 @@ final class ShareCard {
    catch(RuntimeException missing){return Typeface.SERIF;}
   }
  }
- StaticLayout layout(String s,int size,int color){
-  String key=s.length()<=1024?size+"/"+color+"/"+s:null;
+ static final float[] HEADING_SCALE={1f,1.52f,1.28f,1.14f,1.04f,.96f,.88f};
+ StaticLayout layout(String s,int size,int color){return layout(s,size,color,0);}
+ StaticLayout layout(String s,int size,int color,int level){
+  String key=s.length()<=1024?level+"/"+size+"/"+color+"/"+s:null;
   StaticLayout cached=key==null?null:e.layouts.get(key);
   if(cached!=null)return cached;
   TextPaint p=new TextPaint(Paint.ANTI_ALIAS_FLAG|Paint.SUBPIXEL_TEXT_FLAG);
   p.setTextSize(size);p.setColor(color);
   if(e.book==null)e.book=Book.load(e.a);
-  p.setTypeface(e.book);p.setLetterSpacing(0.055f);
+  p.setTypeface(e.book);p.setLetterSpacing(level==0?.055f:.018f);
+  p.setFakeBoldText(level!=0);
   p.setStyle(Paint.Style.FILL_AND_STROKE);p.setStrokeWidth(size*0.012f);p.setStrokeJoin(Paint.Join.ROUND);
-  StaticLayout result=StaticLayout.Builder.obtain(s,0,s.length(),p,WIDTH).setIncludePad(false)
+  int width=level==2?WIDTH-Math.round(size*.58f):WIDTH;
+  StaticLayout result=StaticLayout.Builder.obtain(s,0,s.length(),p,width).setIncludePad(false)
    .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY).setLineSpacing(0,1.01f).build();
   if(key!=null)e.layouts.put(key,result);return result;
+ }
+ // The same layout drives measuring, chapter boundaries, preview and strip drawing.
+ void textBlock(String text,int size,int level){
+  if(level==0){
+   if(layers.isEmpty()){quoted=true;y+=102;}
+   passage(text,size,layers.isEmpty());return;
+  }
+  int top=y,em=Math.round(size*HEADING_SCALE[level]);
+  StaticLayout block=layout(text,em,ink,level);
+  layer(top,()->{
+   c.save();c.translate(LEFT,top);
+   if(level==2){
+    int radius=Math.max(2,Math.round(em*.08f)),half=Math.round(em*.43f);
+    int mid=(block.getLineAscent(0)+block.getLineDescent(0))/2+block.getLineBaseline(0);
+    paint.setColor(accent);c.drawRoundRect(0,mid-half,2*radius,mid+half,radius,radius,paint);
+    c.translate(WIDTH-block.getWidth(),0);
+   }
+   block.draw(c);c.restore();
+  });
+  y+=block.getHeight();
+  if(y>StripPng.MAX_HEIGHT)throw new IllegalArgumentException();
+ }
+ int previousLevel;
+ void beginBlock(ChapterPages chapters,int level,boolean separator,int size){
+  if(!layers.isEmpty())y+=previousLevel>0?22:level>0?Math.max(44,size):32;
+  if(!separator)chapters.block(layers.isEmpty()?0:y-16,level);
+  previousLevel=level;
  }
  // Do not paraphrase the selection. Only a short opening sentence is promoted.
  static int opening(String s){
@@ -73,7 +104,7 @@ final class ShareCard {
   StaticLayout block=null;
   if(lead){
    int cut=opening(value);
-   if(cut>160){paragraph(layout(value,size,body),true);return;}
+   if(cut>160){paragraph(layout(value,size,body));return;}
    String first=value.substring(0,cut);
    StaticLayout big=layout(first,Math.round(size*1.19f),ink);
    if(big.getLineCount()<=3){
@@ -82,35 +113,20 @@ final class ShareCard {
      StaticLayout split=layout(first.substring(0,pause)+"\n"+first.substring(pause),Math.round(size*1.19f),ink);
      if(split.getLineCount()<=big.getLineCount())big=split;
     }
-    paragraph(big,true);
+    paragraph(big);
     String rest=value.substring(cut).trim();
     if(rest.isEmpty())return;
     y+=22;block=layout(rest,size,body);
    }
   }
-  paragraph(block==null?layout(value,size,body):block,lead&&layers.isEmpty());
+  paragraph(block==null?layout(value,size,body):block);
  }
- void paragraph(StaticLayout block,boolean mark){
+ void paragraph(StaticLayout block){
   int top=y;breaks(block,top);
   layer(top,()->{
-   c.save();c.translate(LEFT,top);
-   if(mark){
-    int row=Math.min(1,block.getLineCount()-1);
-    float l=block.getLineLeft(row)-14,r=block.getLineRight(row)+10;
-    float base=block.getLineBaseline(row),em=block.getPaint().getTextSize();
-    if(r-l>26)brush(l,r,base-em*.75f,base+em*.13f);
-   }
-   block.draw(c);c.restore();
+   c.save();c.translate(LEFT,top);block.draw(c);c.restore();
   });
   y+=block.getHeight();if(y>StripPng.MAX_HEIGHT)throw new IllegalArgumentException();
- }
- void brush(float l,float r,float t,float b){
-  float w=r-l,h=b-t;Path stroke=new Path();
-  stroke.moveTo(l,t+h*.34f);stroke.quadTo(l+w*.22f,t-h*.12f,r-14,t);
-  stroke.quadTo(r+10,t+3,r-2,t+h*.45f);stroke.lineTo(r-9,t+h*.52f);
-  stroke.quadTo(r+6,b-4,r-28,b-3);stroke.quadTo(l+w*.48f,b-8,l+14,b+5);
-  stroke.quadTo(l-10,b+7,l,t+h*.34f);stroke.close();
-  paint.setColor(marker);c.drawPath(stroke,paint);
  }
  void quote(int top){
   c.save();c.translate(LEFT,top);paint.setColor(accent);
@@ -146,7 +162,7 @@ final class ShareCard {
    y+=3;return;
   }
   TextPaint p=new TextPaint(Paint.ANTI_ALIAS_FLAG|Paint.SUBPIXEL_TEXT_FLAG);
-  p.setTextSize(Math.min(50,size));p.setTypeface(e.a.regular);p.setColor(ink);p.linkColor=accent;
+  p.setTextSize(Math.min(Math.round(50*e.shareSize/18f),size));p.setTypeface(e.faceKey.equals("book")?e.a.regular:e.book);p.setColor(ink);p.linkColor=accent;
   StaticLayout block=StaticLayout.Builder.obtain(text,0,text.length(),p,WIDTH-45)
    .setIncludePad(true).setLineSpacing(0,1.14f).build();
   int h=block.getHeight();breaks(block,top);
@@ -160,7 +176,7 @@ final class ShareCard {
  }
  void list(ArrayList<ImageExport.Item> items,int size){
   TextPaint p=new TextPaint(Paint.ANTI_ALIAS_FLAG|Paint.SUBPIXEL_TEXT_FLAG);
-  p.setTextSize(Math.min(46,size));p.setTypeface(e.a.regular);p.setColor(ink);p.linkColor=accent;
+  p.setTextSize(Math.min(Math.round(46*e.shareSize/18f),size));p.setTypeface(e.faceKey.equals("book")?e.a.regular:e.book);p.setColor(ink);p.linkColor=accent;
   TextPaint bullet=new TextPaint(p);bullet.setColor(accent);bullet.setTextAlign(Paint.Align.RIGHT);
   for(ImageExport.Item item:items){
    if(item!=items.get(0))y+=16;
@@ -189,25 +205,37 @@ final class ShareCard {
  }
  boolean show,quoted;
  int quoteY,divider,height;
- void measure(){
+ void measure(ChapterPages chapters){
   show=e.showTitle&&!e.title.isEmpty();
   layers.clear();y=e.signed?350:show?194:84;
   quoteY=y;int total=0;
-  String excerpt=e.direct?e.excerpt():null;
-  if(e.direct)total=excerpt.length();else for(int i=e.first;i<=e.last;i++)if(e.lines.get(i)!=null&&!(i==0&&e.title.equals(e.lines.get(i))))total+=e.lines.get(i).length();
+  android.util.SparseIntArray runs=e.direct&&e.headings.size()>0?new android.util.SparseIntArray():null;
+  String excerpt=e.direct?e.excerpt(runs):null;
+  if(e.direct)total=excerpt.length();else for(int i=e.first;i<=e.last;i++)if(e.lines.get(i)!=null&&!e.fileLabel(i))total+=e.lines.get(i).length();
   int size=total<=100?80:total<=220?57:total<=480?46:36;
+  size=Math.round(size*e.shareSize/18f);
   quoted=false;
-  if(e.direct){quoted=true;y+=102;passage(excerpt,size,true);}
+  if(e.direct){
+   if(runs==null||runs.size()==0)textBlock(excerpt,size,0);
+   else for(int i=0;i<runs.size();i++){
+    int start=runs.keyAt(i),end=i+1<runs.size()?Math.min(excerpt.length(),runs.keyAt(i+1)):excerpt.length();
+    if(start>=end)continue;
+    String part=excerpt.substring(start,end).trim();if(part.isEmpty())continue;
+    int level=runs.valueAt(i);
+    beginBlock(chapters,level,false,size);
+    textBlock(part,size,level);
+   }
+  }
   else for(int i=e.first;i<=e.last;i++){
    String line=e.lines.get(i);
-   if(i==0&&!e.title.isEmpty()&&e.title.equals(line))continue;
+   if(e.fileLabel(i))continue;
    if(line!=null&&line.trim().isEmpty())continue;
-   if(!layers.isEmpty())y+=32;
+   int level=e.headings.get(i);
+   beginBlock(chapters,level,e.separator(i),size);
    if(e.lists.get(i)!=null){list(e.lists.get(i),size);continue;}
    CharSequence quote=e.quotes.get(i);
    if(quote!=null){quoteBlock(quote,size);continue;}
-   if(layers.isEmpty()&&line!=null){quoted=true;y+=102;}
-   if(line==null)panel(i);else passage(line.trim(),size,layers.isEmpty());
+   if(line==null)panel(i);else textBlock(line.trim(),size,level);
   }
   if(layers.isEmpty()&&!show)throw new IllegalArgumentException();
   divider=y+(layers.isEmpty()?0:136);

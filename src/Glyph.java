@@ -10,6 +10,27 @@ final class Glyph extends Drawable {
  }
  static final java.util.Map<String,Layer[]> shapes=new java.util.HashMap<>();
  static {
+  for(boolean folded:new boolean[]{false,true}){
+   Path corners=new Path();
+   for(int i=0;i<4;i++){
+    float dx=(i&1)==0?1:-1,dy=(i&2)==0?1:-1;
+    float x=12-dx*(folded?2:8),y=12-dy*(folded?2:8);
+    float arm=folded?-6:6;
+    corners.moveTo(x+dx*arm,y);corners.lineTo(x,y);corners.lineTo(x,y+dy*arm);
+   }
+   shapes.put(folded?"collapse":"expand",new Layer[]{new Layer(corners,0xff302644,0xfff8f5ff,2f)});
+  }
+  Path info=new Path();info.addCircle(12,12,8.5f,Path.Direction.CW);
+  info.moveTo(12,11);info.lineTo(12,16);info.moveTo(12,7.6f);info.lineTo(12,7.8f);
+  shapes.put("info",new Layer[]{new Layer(info,0,0,1.9f)});
+  Path up=new Path();up.moveTo(6,15);up.lineTo(12,9);up.lineTo(18,15);
+  shapes.put("up",new Layer[]{new Layer(up,0,0,2f)});
+  Path page=new Path();page.addRoundRect(5,3,19,21,3,3,Path.Direction.CW);
+  page.moveTo(9,9);page.lineTo(15,9);page.moveTo(9,13);page.lineTo(13,13);
+  Path stack=new Path();stack.addRoundRect(3,7,17,21,3,3,Path.Direction.CW);
+  stack.moveTo(7,6);stack.quadTo(7,3,10,3);stack.lineTo(18,3);stack.quadTo(21,3,21,6);stack.lineTo(21,14);stack.quadTo(21,17,18,17);
+  shapes.put("splitSingle",new Layer[]{new Layer(page,0,0,2f)});
+  shapes.put("splitStack",new Layer[]{new Layer(stack,0,0,2f)});
   Path arrow=new Path();arrow.moveTo(3,19);arrow.cubicTo(3,12,6,7,14,7);
   arrow.lineTo(14,3);arrow.lineTo(22,10);arrow.lineTo(14,17);arrow.lineTo(14,13);
   arrow.cubicTo(9,13,6,15,3,19);arrow.close();

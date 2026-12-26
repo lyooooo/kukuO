@@ -56,10 +56,109 @@ class Vault {
    }
    bookmarksRead=true;
   }catch(Exception ignored){} // An incomplete bookmarks sync must not disable appearance.
+  readTemplates(config,force);
   readAppearance(config,force);
+ }
+ // Per-vault, memory-only template cues. Never invoke Obsidian or plugin scripts.
+ Notes.Templates templates=new Notes.Templates();
+ final Set<String> templateDirs=new LinkedHashSet<>(),templateFiles=new LinkedHashSet<>();
+ String templateStamp="";
+ boolean isTemplate(String path){
+  if(templateFiles.contains(path))return true;
+  for(String dir:templateDirs)if(path.startsWith(dir+"/"))return true;
+  return false;
+ }
+ void templatePath(String value,boolean folder){
+  String path=value.trim().replace('\\','/').replaceAll("^/+|/+$","");
+  if(path.isEmpty()||path.length()>512||path.split("/").length>20)return;
+  for(String part:path.split("/"))if(part.isEmpty()||part.startsWith("."))return;
+  if(folder)templateDirs.add(path);
+  else templateFiles.add(path.toLowerCase(Locale.ROOT).endsWith(".md")?path:path+".md");
+ }
+ void setting(String dir,String name,String key,boolean folder){
+  try{
+   String doc=child(dir,name);if(doc==null)return;
+   Object path=new JSONObject(s.raw(doc,65536)).opt(key);
+   if(path instanceof String)templatePath((String)path,folder);
+  }catch(Exception ignored){}
+ }
+ String resolve(String root,String path)throws IOException{
+  String dir=root;
+  for(String part:path.split("/")){dir=child(dir,part);if(dir==null)return null;}
+  return dir;
+ }
+ void readTemplates(String config,boolean force){
+  boolean core=true,daily=true;
+  try{
+   String doc=child(config,"core-plugins.json");
+   if(doc!=null){
+    String data=s.raw(doc,65536).trim();
+    if(data.startsWith("{")){
+     JSONObject enabled=new JSONObject(data);
+     core=enabled.optBoolean("templates",true);daily=enabled.optBoolean("daily-notes",true);
+    }else{
+     JSONArray enabled=new JSONArray(data);core=daily=false;
+     for(int i=0;i<enabled.length();i++){
+      core|="templates".equals(enabled.optString(i));daily|="daily-notes".equals(enabled.optString(i));
+     }
+    }
+   }
+  }catch(Exception ignored){}
+  if(core)setting(config,"templates.json","folder",true);
+  if(daily)setting(config,"daily-notes.json","template",false);
+  try{
+   String doc=child(config,"community-plugins.json");
+   JSONArray active=doc==null?new JSONArray():new JSONArray(s.raw(doc,65536));
+   for(int i=0;i<active.length();i++)if("templater-obsidian".equals(active.optString(i)))
+    setting(child(child(config,"plugins"),"templater-obsidian"),"data.json","templates_folder",true);
+  }catch(Exception ignored){}
+  if(templateFiles.isEmpty()&&templateDirs.isEmpty())return;
+  String root=DocumentsContract.getTreeDocumentId(s.tree);
+  Map<String,Asset> sources=new TreeMap<>();
+  ArrayDeque<String> queue=new ArrayDeque<>(templateDirs);
+  for(String file:templateFiles)try{
+   int slash=file.lastIndexOf('/');
+   String parent=slash<0?root:resolve(root,file.substring(0,slash));
+   String doc=child(parent,file.substring(slash+1));
+   if(doc!=null)try(Cursor c=s.cr.query(s.uri(doc),new String[]{Document.COLUMN_DISPLAY_NAME,Document.COLUMN_DOCUMENT_ID,Document.COLUMN_LAST_MODIFIED,Document.COLUMN_SIZE},null,null,null)){
+    if(c!=null&&c.moveToFirst()&&doc.equals(c.getString(1)))sources.put(file,new Asset(c));
+    else sources.put(file,new Asset(doc));
+   }catch(Exception unavailable){sources.put(file,new Asset(doc));}
+  }catch(Exception ignored){}
+  Set<String> visited=new HashSet<>();
+  String[] projection={Document.COLUMN_DISPLAY_NAME,Document.COLUMN_DOCUMENT_ID,Document.COLUMN_LAST_MODIFIED,Document.COLUMN_SIZE,Document.COLUMN_MIME_TYPE};
+  int scanned=0;
+  while(!queue.isEmpty()&&scanned++<24&&sources.size()<64){
+   String dir=queue.remove();
+   try{
+    String id=resolve(root,dir);if(id==null||!visited.add(id))continue;
+    try(Cursor c=s.cr.query(DocumentsContract.buildChildDocumentsUriUsingTree(s.tree,id),projection,null,null,null)){
+     while(c!=null&&c.moveToNext()&&sources.size()<64){
+      String name=c.getString(0);if(name==null||name.startsWith(".")||name.contains("/"))continue;
+      if(Document.MIME_TYPE_DIR.equals(c.getString(4))){if(queue.size()<24)queue.add(dir+"/"+name);}
+      else if(name.toLowerCase(Locale.ROOT).endsWith(".md"))sources.put(dir+"/"+name,new Asset(c));
+     }
+    }
+   }catch(Exception ignored){}
+  }
+  StringBuilder stamp=new StringBuilder();boolean reliable=true;
+  for(Asset f:sources.values()){
+   stamp.append(f.id).append(':').append(f.time).append(':').append(f.size).append('\n');
+   reliable&=f.time>0&&f.size>=0;
+  }
+  templateStamp=stamp.toString();Vault old=s.vault;
+  if(!force&&reliable&&old!=null&&templateStamp.equals(old.templateStamp)){templates=old.templates;return;}
+  int remaining=262144;
+  for(Asset f:sources.values()){
+   if(remaining<=0)break;
+   try{
+    String raw=s.raw(f.id,Math.min(16384,remaining));remaining-=raw.length();templates.learn(raw);
+   }catch(Exception ignored){templateStamp="";}
+  }
  }
  static class Asset{
   String id;long time,size;
+  Asset(String doc){id=doc;size=-1;}
   Asset(Cursor c){
    id=c.getString(1);
    int t=c.getColumnIndex(Document.COLUMN_LAST_MODIFIED),b=c.getColumnIndex(Document.COLUMN_SIZE);

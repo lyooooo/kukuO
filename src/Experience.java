@@ -203,11 +203,8 @@ final class Experience {
   dismiss();
   if(!open){if(Build.VERSION.SDK_INT<33)a.toast("批注已复制");return;}
   if(!a.external()){a.toast("已复制 · 当前库未开启 Obsidian 跳转");return;}
-  boolean hint=!a.prefs.getBoolean("forwardHint",false);
-  if(hint)a.prefs.edit().putBoolean("forwardHint",true).apply();
-  a.toast(hint?"已复制 · 长按转发可带入整组":"已复制，到原文中粘贴");a.openOriginal(c.row);
+  a.toast("已复制，到原文中粘贴");a.openOriginal(c.row);
  }
- void transfer(Comment c){copy(c,c.text,true);}
  void merge(Comment c,boolean open){
   Store s=a.store;View owner=a.root;Dialog current=dialog;
   a.io.execute(()->{
@@ -218,22 +215,52 @@ final class Experience {
   });
  }
  View forward(Comment c){
-  View button=icon("forward",a.GRAY,"转发批注",()->transfer(c));
-  if(Build.VERSION.SDK_INT>=30)button.setStateDescription("单击复制并打开原文，长按处理整组");
+  View button=icon("forward",a.GRAY,"转发批注",()->forwardSheet(c,1));
+  if(Build.VERSION.SDK_INT>=30)button.setStateDescription("轻点选择单条，长按选择整组");
   button.setOnLongClickListener(v->{
-   Store s=a.store;View owner=a.root;
+   Store s=a.store;View owner=a.root;Dialog prior=dialog;
    a.io.execute(()->{
-    int n=s.groupCount(c);
+    int n;
+    try{n=s.groupCount(c);}
+    catch(RuntimeException error){
+     a.runOnUiThread(()->{if(a.root==owner&&a.store==s&&dialog==prior&&a.active)a.toast("无法读取整组批注，请重试");});
+     return;
+    }
     a.runOnUiThread(()->{
-     if(a.root!=owner||a.store!=s||!a.active)return;
-     LinearLayout b=sheet(n>1?"整组批注 · "+n+" 条":"批注");
-     if(a.external())option(b,"forward",n>1?"整组带到 Obsidian":"带到 Obsidian","",()->{if(n>1)merge(c,true);else transfer(c);});
-     option(b,"note",n>1?"合并复制":"复制文字","",()->{if(n>1)merge(c,false);else copy(c,c.text,false);});
-     cancel(b);present(b,false);
+     if(a.root!=owner||a.store!=s||dialog!=prior||!a.active)return;
+     if(n==0){a.toast("批注已删除");return;}
+     forwardSheet(c,n);
     });
    });return true;
   });
   return button;
+ }
+ void forwardSheet(Comment c,int count){
+  boolean group=count>1,open=a.external();
+  LinearLayout b=sheet(group?"整组批注 · "+count+" 条":"这条批注");
+  TextView info=label(open?"复制后打开原笔记，请自行粘贴。":"当前库未开启 Obsidian 联动，仍可复制文字。");
+  info.setGravity(Gravity.CENTER);put(b,info);a.space(b,14);
+  if(open){
+   TextView go=button("复制到 Obsidian",()->{if(group)merge(c,true);else copy(c,c.text,true);});
+   add(b,inline(go,"forward",18),MATCH_PARENT,48);a.space(b,6);
+  }
+  TextView plain=act(group?"合并复制":"复制文字",15,a.RED,()->{if(group)merge(c,false);else copy(c,c.text,false);});
+  plain.setBackground(a.bg(a.soft,16));add(b,plain,MATCH_PARENT,48);
+  cancel(b);
+  if(a.prefs.getBoolean("forwardSheetHint",false)){present(b,false);return;}
+  LinearLayout stack=col();stack.setGravity(Gravity.CENTER_HORIZONTAL);
+  TextView tip=a.txt("轻点转发单条，长按转发整组",14,a.WHITE,true);
+  pad(tip,16,10);tip.setBackground(a.bg(a.RED,18));add(stack,tip,WRAP_CONTENT,WRAP_CONTENT);
+  View tail=new View(a){
+   final Paint ink=new Paint(Paint.ANTI_ALIAS_FLAG);
+   final Path triangle=new Path();
+   protected void onSizeChanged(int w,int h,int oldW,int oldH){
+    triangle.reset();triangle.lineTo(w,0);triangle.lineTo(w/2f,h);triangle.close();
+   }
+   protected void onDraw(Canvas canvas){ink.setColor(a.RED);canvas.drawPath(triangle,ink);}
+  };
+  add(stack,tail,14,7);a.space(stack,6);put(stack,b);present(stack,false);
+  a.prefs.edit().putBoolean("forwardSheetHint",true).apply();
  }
  void compose(Row r,Comment c,Runnable changed){compose(r,c,null,changed);}
  void compose(Row r,Comment c,Comment reply,Runnable changed){
@@ -413,6 +440,8 @@ final class Experience {
   String[] names={"首页","话题","＋","书签","我的"},icons={"home","hash","","book","me"};
   for(int j=0;j<5;j++){
    if(j==2){View plus=icon("plus",a.WHITE,"新建 · "+Main.QUICK_NAMES[a.quickMode()],a::quick);
+    plus.setContentDescription(a.jotFirst()?"随手记，长按打开 Obsidian":"打开 Obsidian，长按写随手记");
+    plus.setOnLongClickListener(v->{a.quick(true);return true;});
     plus.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x44ffffff),a.bg(a.RED,16),null));
     FrameLayout center=new FrameLayout(a);
     // Reserve the extra painted width before sharing the remaining space equally.
@@ -447,7 +476,7 @@ final class Experience {
    t.setSelected(on);t.setOnClickListener(v->{if(!on)click.accept(index);});add(b,t,0,49);
   }return b;
  }
- void settings(){settingsMe=a.screen==ME;if(settingsMe)profileY=profileScroll.getScrollY();a.prefsPage();a.syncConfig();}
+ void settings(){section=0;settingsMe=a.screen==ME;if(settingsMe)profileY=profileScroll.getScrollY();a.prefsPage();a.syncConfig();}
  void stats(LinearLayout bar,long value,String title,Runnable run){
   LinearLayout item=col();item.setGravity(Gravity.CENTER);
   TextView count=a.txt(""+value,18,-1,true);count.setMaxLines(1);if(value>99999)count.setAutoSizeTextTypeUniformWithConfiguration(11,18,1,android.util.TypedValue.COMPLEX_UNIT_SP);
@@ -481,12 +510,13 @@ final class Experience {
  }
  // Scale the feed layout as a whole so the line breaks and artwork stay fixed.
  View likeCover(Row r){return coverPreview(r,64,88);}
- View coverPreview(Row r,int maxWidth,int maxHeight){
+ View coverPreview(Row r,int maxWidth,int maxHeight){return coverPreview(r,maxWidth,maxHeight,false);}
+ View coverPreview(Row r,int maxWidth,int maxHeight,boolean snapshot){
   if(r.cover!=null)return thumb(r);
   int width=Math.max(dp(100),(a.getResources().getDisplayMetrics().widthPixels-dp(28))/2);
-  int height=a.covers.height(r,width);
+  int height=a.covers.height(r,width,snapshot);
   float scale=Math.min(dp(maxWidth)/(float)width,dp(maxHeight)/(float)height);
-  View art=a.covers.card(r);art.setPivotX(0);art.setPivotY(0);
+  View art=a.covers.card(r,snapshot);art.setPivotX(0);art.setPivotY(0);
   art.setScaleX(scale);art.setScaleY(scale);
   FrameLayout frame=new FrameLayout(a);
   frame.addView(art,width,height);
@@ -823,9 +853,11 @@ final class Experience {
   LinearLayout page=col(),body=col();ScrollView scroll=profileScroll=new ScrollView(a);scroll.addView(body);add(page,scroll,MATCH_PARENT,0);nav(page,5);a.show(page,ME);a.awaitFrame(page);
   LinearLayout head=col(),actions=row();head.setPadding(dp(13),dp(4),dp(13),dp(17));
   add(actions,icon("menu",-1,"打开侧边栏",this::drawer),44,44);add(actions,new View(a),0,1);
-  add(actions,icon("search",-1,"搜索",this::openSearch),44,44);put(head,actions);
+  add(actions,icon("search",-1,"搜索",this::openSearch),44,44);
+  add(actions,inline(act("设置",14,-1,this::settings),"gear",17),72,44);put(head,actions);
   LinearLayout identity=row();pad(identity,6,6);add(identity,avatar(),66,66);a.spaceHorizontal(identity,14);
-  LinearLayout name=col();TextView nick=text(nickname(),23,-1,true);ell(nick,1);put(name,nick);TextView who=text(s.name+" · 笔记库",13,0xffeeeeee,false);ell(who,1);put(name,who);add(identity,name,0,WRAP_CONTENT);
+  LinearLayout name=col();TextView nick=text(nickname(),23,-1,true);ell(nick,1);LinearLayout edit=row();edit.setWeightSum(1);add(edit,nick,0,36);add(edit,icon("edit",-1,"编辑资料",this::editProfile),36,36);add(name,edit,WRAP_CONTENT,36);TextView who=text(a.libraries.name(s.tree)+"  ⌄",13,-1,false);ell(who,1);
+  who.setContentDescription("切换笔记库");who.setOnClickListener(v->a.libraries.show(false));add(name,who,MATCH_PARENT,38);add(identity,name,0,WRAP_CONTENT);
   identity.setContentDescription("编辑头像和背景");identity.setOnClickListener(v->editProfile());put(head,identity);a.space(head,10);LinearLayout numbers=row();add(head,numbers,MATCH_PARENT,54);put(body,banner(head));
   LinearLayout sections=tabs(new String[]{"批注","喜欢","本地收藏"},which,j->profile(j,true));sections.setBackgroundColor(a.WHITE);put(body,sections);line(body);
   LinearLayout list=col();pad(list,which==2?8:which==0?12:16,which==0?0:5);put(body,list);
@@ -845,7 +877,6 @@ final class Experience {
     if(a.root!=page)return;
     a.frameReady(page);
     stats(numbers,total,"笔记",()->a.feed(1,true));stats(numbers,followed,"关注",this::openFollowing);stats(numbers,comments,"批注",()->profile(0,true));
-    a.spaceHorizontal(numbers,12);TextView set=inline(act("设置",14,-1,this::settings),"gear",17);set.setPadding(dp(9),0,dp(9),0);GradientDrawable pill=a.bg(0x10ffffff,22);pill.setStroke(dp(1),0x88ffffff);set.setBackground(pill);add(numbers,set,78,40);a.spaceHorizontal(numbers,7);
     if(lost>0){a.space(list,8);recoveryHint(list,lost);}
     if(which!=0)filterBar(list,groups,which==1);
     if(which==2)cards(list,rows.subList(0,Math.min(size,rows.size())),true);
@@ -917,18 +948,15 @@ final class Experience {
       for(int i=0;i<shown;i++){
        Source src=list.get(i);LinearLayout item=row();pad(item,6,2);
        String title=src.tag?src.key:folderName(src.key);
-       FrameLayout badge=new FrameLayout(a);
-       badge.addView(icon(src.tag?"hash":"folder",a.RED,null,null),new FrameLayout.LayoutParams(dp(19),dp(19),Gravity.CENTER));
-       if(src.unread&&!s.numberMode()){
-        View mark=new View(a);mark.setBackground(a.bg(0xffff4057,4));
-        badge.addView(mark,new FrameLayout.LayoutParams(dp(7),dp(7),Gravity.END|Gravity.TOP));
-       }
-       add(item,badge,28,28);a.spaceHorizontal(item,7);
+       FrameLayout symbol=new FrameLayout(a);
+       symbol.addView(icon(src.tag?"hash":"folder",a.RED,null,null),new FrameLayout.LayoutParams(dp(19),dp(19),Gravity.CENTER));
+       add(item,symbol,28,28);a.spaceHorizontal(item,7);
        TextView label=text(title,14,a.BLACK,src.unread);ell(label,1);
        label.setEllipsize(TextUtils.TruncateAt.MIDDLE);add(item,label,0,44);
-       a.spaceHorizontal(item,6);add(item,text(src.count+" 篇",12,a.GRAY,false),WRAP_CONTENT,44);
-       if(src.unread&&s.numberMode()){add(item,badge(src.unreadCount),badgeWidth(src.unreadCount),16);a.spaceHorizontal(item,6);}
-       item.setContentDescription(src.type()+"，"+title+"，"+src.count+" 篇"+(src.unread?unreadHint(src.unreadCount):""));
+       a.spaceHorizontal(item,6);
+       if(src.unread)add(item,badge(src.unreadCount),badgeWidth(src.unreadCount),s.numberMode()?16:8);
+       else add(item,text(src.count+" 篇",12,a.GRAY,false),WRAP_CONTENT,44);
+       item.setContentDescription(src.type()+"，"+title+(src.unread?unreadHint(src.unreadCount):"，"+src.count+" 篇"));
        item.setOnClickListener(v->{dismiss();openChannel(src);});put(items,item);
       }
       if(list.isEmpty()||list.size()>shown)add(items,act(list.isEmpty()?"添加关注":"查看全部 "+list.size()+" 个关注",14,a.RED,()->{
@@ -1213,11 +1241,13 @@ final class Experience {
   TextView h=label(title);h.setPadding(dp(6),dp(10),0,dp(6));put(body,h);
   LinearLayout b=col();b.setBackground(a.bg(a.WHITE,16));b.setClipToOutline(true);put(body,b);return b;
  }
+ void settingDivider(LinearLayout b){
+  View divider=new View(a);divider.setBackgroundColor(a.dark?0x1fffffff:0x10000000);
+  LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(MATCH_PARENT,1);
+  lp.leftMargin=dp(14)+dp(24)+dp(ROW_GAP);b.addView(divider,lp);
+ }
  LinearLayout option(LinearLayout b,String symbol,String title,String value,Runnable run){
-  if(b.getChildCount()>0){
-   View divider=new View(a);divider.setBackgroundColor(a.dark?0x1fffffff:0x10000000);
-   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(MATCH_PARENT,1);lp.leftMargin=dp(14)+dp(24)+dp(ROW_GAP);b.addView(divider,lp);
-  }
+  if(b.getChildCount()>0)settingDivider(b);
   LinearLayout item=row();item.setMinimumHeight(dp(56));item.setPadding(dp(14),dp(10),dp(10),dp(10));
   item.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x207e7e88),null,new ColorDrawable(-1)));
   if(symbol==null)a.spaceHorizontal(item,24);else add(item,tintIcon(symbol),24,28);a.spaceHorizontal(item,ROW_GAP);
@@ -1719,12 +1749,12 @@ final class Experience {
   }
  }
  void topicSwitch(LinearLayout box,Store db,int source,String symbol,String name,String hint){
-  if(box.getChildCount()>0)line(box);
-  LinearLayout item=row(),copy=col();pad(item,15,9);
+  if(box.getChildCount()>0)settingDivider(box);
+  LinearLayout item=row(),copy=col();pad(item,14,9);
   add(item,tintIcon(symbol),24,32);a.spaceHorizontal(item,ROW_GAP);
   put(copy,text(name,15,a.BLACK,false));a.space(copy,4);put(copy,label(hint));
   add(item,copy,0,WRAP_CONTENT);a.spaceHorizontal(item,8);
-  Switch toggle=new Switch(a);
+  Switch toggle=a.toggle("话题来源 · "+name,(db.topicSources()&source)!=0);
   add(item,toggle,WRAP_CONTENT,48);item.setOnClickListener(v->toggle.toggle());put(box,item);
   LinearLayout level=col();
   LinearLayout entry=option(level,null,name+"最小层级","第 "+db.minDepth(source)+" 层起",()->depthPicker(db,source,name));
@@ -1732,10 +1762,7 @@ final class Experience {
   int n=db.rankDepth(source);
   String exact=source==Store.TAGS?"完整标签":"完整路径";
   option(level,null,"榜单"+name+"层级",n==0?"自动":n<0?exact:"第 "+n+" 层",()->rankPicker(db,source,name));
-  toggle.setTag("topic-"+source);toggle.setContentDescription("话题来源 · "+name);
-  toggle.setChecked((db.topicSources()&source)!=0);
-  toggle.setThumbTintList(new android.content.res.ColorStateList(new int[][]{{android.R.attr.state_checked},{}},new int[]{a.RED,a.GRAY}));
-  toggle.setTrackTintList(new android.content.res.ColorStateList(new int[][]{{android.R.attr.state_checked},{}},new int[]{(a.RED&0xffffff)|0x55000000,0x3371687f}));
+  toggle.setTag("topic-"+source);
   toggle.setOnCheckedChangeListener((btn,on)->{
    int current=db.topicSources(),next=on?current|source:current&~source;
    if(next==0){btn.setChecked(true);a.toast("请至少保留一种话题来源");return;}
@@ -1755,7 +1782,7 @@ final class Experience {
    put(copy,name);a.space(copy,4);
    put(copy,label("至少 "+h.minimum+" 篇，比上期多至少 "+h.gain+" 篇"));
    add(item,copy,0,WRAP_CONTENT);a.spaceHorizontal(item,8);
-   if(selected){item.setBackground(a.bg(a.soft,14));add(item,icon("check",a.RED,null,null),22,30);}
+   if(selected){item.setBackground(a.bg(a.soft,14));View mark=icon("check",a.RED,null,null);mark.setSelected(true);add(item,mark,22,30);}
    item.setSelected(selected);item.setTag("heat-"+h.name());
    item.setOnClickListener(v->{
     dismiss();if(db!=a.store||h==db.heat())return;
@@ -1766,26 +1793,45 @@ final class Experience {
   a.space(body,10);put(body,label("更新篇数还需达到上期的 1.5 倍。同一篇笔记重复修改只计一次。总榜不受影响。"));
   cancel(body);present(body,false);
  }
+ final class DepthControl {
+  final LinearLayout bar=row();
+  final TextView shown=a.txt("",15,a.BLACK,true);
+  final View minus=step(-1),plus=step(1);
+  int level;
+  DepthControl(int depth){
+   bar.setGravity(Gravity.CENTER);pad(bar,0,8);
+   add(bar,minus,48,48);add(bar,shown,114,52);add(bar,plus,48,48);set(depth);
+  }
+  View step(int delta){
+   TextView button=act(delta<0?"−":"＋",20,a.RED,()->set(level+delta));
+   button.setContentDescription(delta<0?"减少层级":"增加层级");
+   button.setBackground(a.bg(a.soft,14));
+   button.setOnLongClickListener(v->{
+    new Runnable(){
+     public void run(){
+      if(v.isPressed()&&v.isEnabled()&&v.isShown()&&v.isAttachedToWindow()){
+       set(level+delta);v.postDelayed(this,85);
+      }
+     }
+    }.run();
+    return true;
+   });
+   return button;
+  }
+  void set(int n){
+   level=Math.max(1,Math.min(Store.MAX_DEPTH,n));shown.setText("第 "+level+" 层");
+   minus.setEnabled(level>1);plus.setEnabled(level<Store.MAX_DEPTH);
+   minus.setAlpha(minus.isEnabled()?1f:.38f);plus.setAlpha(plus.isEnabled()?1f:.38f);
+  }
+ }
  void rankPicker(Store db,int source,String name){
   boolean folder=source==Store.FOLDERS;
   LinearLayout body=sheet("榜单"+name+"层级");
   int depth=db.rankDepth(source);
   put(body,label(folder?"仅影响热门话题榜。文件夹关注仍包含子文件夹。":"仅影响热门话题榜。每篇笔记在同一话题下只计一次。"));
   a.space(body,12);
-  LinearLayout[] choices=new LinearLayout[3];LinearLayout center=row();center.setGravity(Gravity.CENTER);
-  int[] picked={Math.max(1,depth)};
-  TextView shown=a.txt("",15,a.BLACK,true);
-  TextView minus=act("−",21,a.RED,()->{}),plus=act("＋",20,a.RED,()->{});
-  minus.setContentDescription("减少层级");plus.setContentDescription("增加层级");
-  minus.setBackground(a.bg(a.soft,14));plus.setBackground(a.bg(a.soft,14));
-  add(center,minus,48,46);add(center,shown,114,52);add(center,plus,48,46);pad(center,0,8);
-  Runnable update=()->{
-   shown.setText("第 "+picked[0]+" 层");
-   minus.setEnabled(picked[0]>1);plus.setEnabled(picked[0]<Store.MAX_DEPTH);
-   minus.setAlpha(minus.isEnabled()?1f:.38f);plus.setAlpha(plus.isEnabled()?1f:.38f);
-  };
-  minus.setOnClickListener(v->{picked[0]=Math.max(1,picked[0]-1);update.run();});
-  plus.setOnClickListener(v->{picked[0]=Math.min(Store.MAX_DEPTH,picked[0]+1);update.run();});update.run();
+  LinearLayout[] choices=new LinearLayout[3];
+  DepthControl picker=new DepthControl(depth);LinearLayout center=picker.bar;
   int[] mode={Integer.compare(depth,0)};
   String[] names={"自动","固定层级",folder?"完整路径":"完整标签"};
   String[] hints=folder?new String[]{"优先显示达标的子文件夹。子文件夹都未达标时，再看父文件夹。","把更深的文件夹汇总到所选层，跳过较浅的文件夹。根目录算第 1 层。","各文件夹只统计直属笔记，不重复计入子文件夹的笔记。"}:new String[]{"优先显示达标的子标签。子标签都未达标时，合并到父级再判断。","按所选层级合并更深的标签，跳过较浅的标签。","按笔记中的完整标签分别统计，不合并。"};
@@ -1794,7 +1840,7 @@ final class Experience {
     boolean selected=mode[0]==(i==2?-1:i);
     LinearLayout line=choices[i];
     ((TextView)line.getChildAt(0)).setTextColor(selected?a.RED:a.BLACK);
-    line.getChildAt(1).setVisibility(selected?View.VISIBLE:View.INVISIBLE);line.setSelected(selected);
+    line.getChildAt(1).setSelected(selected);line.getChildAt(1).setVisibility(selected?View.VISIBLE:View.INVISIBLE);line.setSelected(selected);
    }
    center.setVisibility(mode[0]==1?View.VISIBLE:View.GONE);
   };
@@ -1812,118 +1858,150 @@ final class Experience {
   paint.run();a.space(body,16);
   add(body,button("确定",()->{
    dismiss();if(a.store!=db)return;
-   db.setRankDepth(source,mode[0]==1?picked[0]:mode[0]);
+   db.setRankDepth(source,mode[0]==1?picker.level:mode[0]);
    a.clearTopics();a.topicSearch="";a.hotExpanded=false;preferences();
   }),MATCH_PARENT,48);present(body,false);
  }
  void depthPicker(Store db,int source,String name){
   LinearLayout body=sheet(name+"最小层级");
   put(body,label("仅影响精选、全部话题和话题搜索，不影响热门榜。\n"+(source==Store.TAGS?"只显示所选层级及更深的标签。#旅行 是第 1 层，#旅行/山野 是第 2 层。":"只显示所选层级及更深的文件夹。旅行是第 1 层，旅行/山野是第 2 层。根目录仅在选第 1 层时显示。")));
-  NumberPicker picker=new NumberPicker(a);picker.setMinValue(1);picker.setMaxValue(Store.MAX_DEPTH);
-  picker.setWrapSelectorWheel(false);picker.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-  picker.setFormatter(n->"第 "+n+" 层");picker.setValue(db.minDepth(source));picker.setTag("depth-picker");
-  LinearLayout center=row();center.setGravity(Gravity.CENTER);add(center,picker,160,154);put(body,center);
+  DepthControl picker=new DepthControl(db.minDepth(source));
+  a.space(body,12);put(body,picker.bar);a.space(body,12);
   LinearLayout buttons=row();
-  add(buttons,act("重置为第 1 层",14,a.GRAY,()->picker.setValue(1)),0,48);
+  add(buttons,act("重置为第 1 层",14,a.GRAY,()->picker.set(1)),0,48);
   add(buttons,button("确定",()->{
    if(a.store!=db){dismiss();return;}
-   int n=picker.getValue();dismiss();
+   int n=picker.level;dismiss();
    if(n==db.minDepth(source))return;
    db.setDepth(source,n);a.clearTopics();a.topicSearch="";a.hotExpanded=false;preferences();
   }),0,48);put(body,buttons);present(body,false);
  }
+ static final int ROOT=0,LIBRARY=1,TOPICS=2,LINKS=3;
+ int section,rootY;
+ void section(int target){
+  if(section==ROOT&&settingsScroll!=null)rootY=settingsScroll.getScrollY();
+  settingsScroll=null;section=target;preferences();
+  if(target==ROOT){ScrollView sc=settingsScroll;int y=rootY;sc.post(()->sc.scrollTo(0,y));}
+ }
+ void choices(String title,String[] names,int selected,java.util.function.IntConsumer done,java.util.function.Consumer<LinearLayout> extra){
+  LinearLayout b=sheet(title);
+  for(int i=0;i<names.length;i++){
+   int pick=i;boolean on=i==selected;
+   LinearLayout item=row();pad(item,14,0);item.setSelected(on);
+   if(on)item.setBackground(a.bg(a.soft,14));
+   add(item,text(names[i],15,on?a.RED:a.BLACK,on),0,50);
+   if(on){View mark=icon("check",a.RED,null,null);mark.setSelected(true);add(item,mark,22,48);}
+   item.setOnClickListener(v->{dismiss();done.accept(pick);});put(b,item);
+  }
+  if(extra!=null)extra.accept(b);
+  cancel(b);present(b,false);
+ }
+ void reminder(Store owner){
+  choices("关注提醒",new String[]{"红点","消息数字","关闭"},!owner.dotsEnabled()?2:owner.numberMode()?1:0,i->{
+   if(i==2){
+    if(owner.dotsEnabled())new ViAlert(a).setTitle("关闭关注提醒？").setMessage("会清空所有笔记库的现有提醒，关注对象仍然保留。")
+     .setNegativeButton("取消",null).setPositiveButton("关闭",(d,j)->{
+      if(a.store!=owner)return;
+      a.prefs.edit().putBoolean("followDots",false).putLong("dotsEpoch",a.prefs.getLong("dotsEpoch",0)+1).apply();
+      a.io.execute(owner::clearDots);a.refreshDots();preferences();
+     }).show();
+   }else{
+    a.prefs.edit().putBoolean("followDots",true).putBoolean("followNumbers",i==1).apply();a.refreshDots();preferences();
+   }
+  },null);
+ }
  void preferences(){
+  String[] titles={"设置","笔记库管理","话题设置","Obsidian 联动"};
+  Store owner=a.store;
   int y=settingsScroll==null?0:settingsScroll.getScrollY();
   LinearLayout page=col(),bar=row(),body=col();page.setBackgroundColor(a.BG);
-  add(bar,icon("back",a.BLACK,"返回",a::onBackPressed),52,52);add(bar,a.txt("设置",18,a.BLACK,true),0,52);a.spaceHorizontal(bar,52);put(page,bar);
+  add(bar,icon("back",a.BLACK,"返回",a::onBackPressed),52,52);add(bar,a.txt(titles[section],18,a.BLACK,true),0,52);a.spaceHorizontal(bar,52);put(page,bar);
   ScrollView sc=settingsScroll=new ScrollView(a);sc.setVerticalScrollBarEnabled(false);sc.addView(body);add(page,sc,MATCH_PARENT,0);pad(body,15,5);
-  LinearLayout hero=row();pad(hero,16,19);add(hero,avatar(),58,58);a.spaceHorizontal(hero,12);
-  LinearLayout info=col();TextView name=text(nickname(),20,-1,true);ell(name,1);put(info,name);a.space(info,3);put(info,text("头像与背景",13,-1,false));add(hero,info,0,WRAP_CONTENT);
-  TextView edit=act("编辑",14,-1,this::editProfile);GradientDrawable pill=a.bg(0x33000000,24);pill.setStroke(dp(1),0x99ffffff);edit.setBackground(pill);pad(edit,14,0);edit.setMinimumWidth(dp(62));add(hero,edit,WRAP_CONTENT,38);
-  FrameLayout top=banner(hero);round(top,16);top.setOnClickListener(v->editProfile());put(body,top);
-  LinearLayout library=group(body,"笔记库");
+  if(section==ROOT){
+  LinearLayout look=group(body,"阅读与外观");Vault v=a.store.vault;
+  String style=a.preference()==0?" · "+(v.missing?(v.cached?"已缓存":"配置不可用"):v.style.isEmpty()?"默认":v.style):"";
+  option(look,"theme","主题",a.themes[a.preference()]+style,a::themeDialog);
+  String family=FontPage.name(a.covers,FontPage.reading(a));
+  option(look,"note","笔记字体与字号",Notes.cut(family,8)+" · "+(a.noteSize()==0?"跟随系统":a.noteSize()),()->new FontPage(a,null).show());
+  option(look,"art","文字封面",a.covers.unified?"统一 · "+Covers.rangeText(a.covers.minLines,a.covers.maxLines):a.covers.active.size()+" 套已启用",a.covers::list);
+  LinearLayout discovery=group(body,"发现与关注");
+  option(discovery,"sort","推荐偏好","满 "+Interests.threshold(owner)+" 篇",()->new InterestPage().open());
+  int src=owner.topicSources();
+  option(discovery,"hash","话题设置",src==Store.BOTH?"标签和文件夹":src==Store.TAGS?"标签":"文件夹",()->section(TOPICS));
+  option(discovery,"chat","关注提醒",!owner.dotsEnabled()?"关闭":owner.numberMode()?"消息数字":"红点",()->reminder(owner));
+  LinearLayout data=group(body,"笔记库与联动");
+  option(data,"folder","笔记库管理",a.libraries.name(owner.tree),()->section(LIBRARY));
+  option(data,"clock","足迹保留",owner.trails.summary(),()->new TrailPage(a,false).open());
+  option(data,"link","Obsidian 联动",!a.external()?"未开启":a.jotFirst()?"随手记":"打开 Obsidian",()->section(LINKS));
+  option(data,"download","数据迁移","导出与导入",()->new Migration(a).menu());
+  try{
+   android.content.pm.PackageInfo pkg=a.getPackageManager().getPackageInfo(a.getPackageName(),0);
+   a.space(body,16);LinearLayout about=col();about.setBackground(a.bg(a.WHITE,16));about.setClipToOutline(true);
+   option(about,"logo","关于 kukuO",pkg.versionName,()->about(pkg));put(body,about);a.space(body,24);
+  }catch(android.content.pm.PackageManager.NameNotFoundException impossible){throw new IllegalStateException(impossible);}
+  }else if(section==LIBRARY){
+  LinearLayout library=group(body,"当前笔记库");
   LinearLayout vault=row();pad(vault,15,12);LinearLayout title=col();
   TextView n=text(a.libraries.name(a.store.tree),16,a.BLACK,true);ell(n,2);put(title,n);a.space(title,3);
-  put(title,label("只读访问"));add(vault,title,0,WRAP_CONTENT);
+  TextView count=label("只读访问");put(title,count);add(vault,title,0,WRAP_CONTENT);
   TextView change=act("切换笔记库",14,a.RED,()->a.libraries.show(false));add(vault,change,92,48);put(library,vault);
   option(library,"book","管理笔记库",Math.max(1,a.libraries.entries.size())+" 个库",()->a.libraries.show(true));
-  option(library,"clock","足迹",a.store.trails.summary(),()->new TrailPage(a,false).open());
-  option(library,"sort","推荐偏好","满 "+Interests.threshold(a.store)+" 篇",()->new InterestPage().open());
-  option(library,"folder","排除文件夹",a.store.excluded.isEmpty()?"未排除":a.store.excluded.size()+" 个",a::openExclusions);
+  option(library,"plus","添加笔记库","",()->a.libraries.pick(null));
+  LinearLayout current=group(body,"索引与范围");
+  option(current,"folder","排除文件夹",a.store.excluded.isEmpty()?"未排除":a.store.excluded.size()+" 个",a::openExclusions);
   String stamp=a.store.last==0?"":new SimpleDateFormat("MM-dd HH:mm",Locale.ROOT).format(new Date(a.store.last));
-  option(library,"sync","重新扫描笔记库",a.scanning?"扫描中…":stamp.isEmpty()?"":"上次 "+stamp,()->{
+  option(current,"sync","重新扫描笔记库",a.scanning?"扫描中…":stamp.isEmpty()?"":"上次 "+stamp,()->{
    if(a.scanning){a.toast("正在扫描笔记库");return;}
    new ViAlert(a).setTitle("重新扫描笔记库？").setMessage("会重新读取笔记并更新本地索引。大型笔记库可能需要一些时间。").setNegativeButton("取消",null).setPositiveButton("开始扫描",(d,i)->{a.scan(true);preferences();}).show();
   });
-  option(library,"link","重新链接笔记","",this::openRecovery);
+  LinearLayout lost=group(body,"失效记录");
+  LinearLayout relink=option(lost,"link","重新链接笔记","",this::openRecovery);
+  TextView info=label("只更新 kukuO 的本地记录，不修改原笔记。");pad(info,10,12);put(body,info);
+  a.io.execute(()->{
+   long total=owner.count(),missing=owner.missingCount();
+   a.runOnUiThread(()->{
+    if(a.root!=page||a.store!=owner)return;
+    count.setText(total+" 篇笔记 · 只读");
+    if(missing>0){TextView t=(TextView)relink.getChildAt(relink.getChildCount()-2);t.setText(missing+" 篇待处理");t.setTextColor(a.RED);}
+   });
+  });
+  }else if(section==TOPICS){
   LinearLayout sources=group(body,"话题来源");
   topicSwitch(sources,a.store,Store.TAGS,"hash","标签","将笔记标签作为话题");
   topicSwitch(sources,a.store,Store.FOLDERS,"folder","文件夹","同时包含子文件夹中的笔记");
   option(sources,"sort","热门话题灵敏度",a.store.heat().label,()->heatPicker(a.store));
-  LinearLayout look=group(body,"外观");Vault v=a.store.vault;
-  String style=a.preference()==0?" · "+(v.missing?(v.cached?"已缓存":"配置不可用"):v.style.isEmpty()?"默认":v.style):"";
-  option(look,"theme","主题",a.themes[a.preference()]+style,a::themeDialog);
-  option(look,"note","笔记字号",a.noteSize()==0?"跟随系统":a.noteSize()+"",()->{
-   String[] names={"跟随系统","12","14","16","18","20","22","24","26","28"};
-   new ViAlert(a).setTitle("笔记字号").setSingleChoiceItems(names,a.noteSize()==0?0:1+(a.noteSize()-12)/2,(d,i)->{
-    a.prefs.edit().putInt("noteSize",i==0?0:Integer.parseInt(names[i])).apply();d.dismiss();preferences();
-   }).show();
-  });
-  option(look,"art","文字封面",a.covers.unified?"统一 · "+Covers.rangeText(a.covers.minLines,a.covers.maxLines):a.covers.active.size()+" 套已启用",a.covers::list);
-  LinearLayout notice=row(),desc=col();pad(notice,15,12);
-  put(desc,text("关注更新提醒",15,a.BLACK,false));a.space(desc,4);
-  put(desc,label("打开关注对象后，同篇笔记的提醒会一并清除。关闭将清空所有库的提醒。"));
-  add(notice,desc,0,WRAP_CONTENT);a.spaceHorizontal(notice,8);
-  Store owner=a.store;
-  Switch toggle=new Switch(a);
-  toggle.setThumbTintList(new android.content.res.ColorStateList(new int[][]{{android.R.attr.state_checked},{}},new int[]{a.RED,a.GRAY}));
-  toggle.setTrackTintList(new android.content.res.ColorStateList(new int[][]{{android.R.attr.state_checked},{}},new int[]{(a.RED&0xffffff)|0x55000000,0x3371687f}));
-  toggle.setContentDescription("关注更新提醒");toggle.setChecked(owner.dotsEnabled());
-  toggle.setOnCheckedChangeListener((button,on)->{
-   SharedPreferences.Editor dotPrefs=a.prefs.edit().putBoolean("followDots",on);
-   if(!on)dotPrefs.putLong("dotsEpoch",a.prefs.getLong("dotsEpoch",0)+1);
-   dotPrefs.apply();
-   if(!on)a.io.execute(owner::clearDots);
-   a.refreshDots();
-  });
-  add(notice,toggle,WRAP_CONTENT,48);notice.setOnClickListener(vv->toggle.toggle());line(look);put(look,notice);
-  option(look,"chat","提醒样式",owner.numberMode()?"消息数字":"红点",()->{
-   new ViAlert(a).setTitle("提醒样式").setSingleChoiceItems(new String[]{"红点","消息数字"},owner.numberMode()?1:0,(d,i)->{
-    a.prefs.edit().putBoolean("followNumbers",i==1).apply();d.dismiss();a.refreshDots();preferences();
-   }).show();
-  });
-  LinearLayout links=group(body,"Obsidian 联动");
+  }else{
+  LinearLayout links=group(body,"当前笔记库");
+  LinearLayout destination=row();pad(destination,14,12);
+  add(destination,tintIcon("folder"),24,32);a.spaceHorizontal(destination,ROW_GAP);
+  add(destination,text("目标库名",15,a.BLACK,false),WRAP_CONTENT,WRAP_CONTENT);
+  a.spaceHorizontal(destination,12);
+  TextView target=text(a.targetVault(),15,a.BLACK,true);target.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+  add(destination,target,0,WRAP_CONTENT);put(links,destination);settingDivider(links);
   LinearLayout access=row(),copy=col();pad(access,14,12);
   add(access,tintIcon("link"),24,32);a.spaceHorizontal(access,ROW_GAP);
   put(copy,text("允许跳转到 Obsidian",15,a.BLACK,true));a.space(copy,4);
-  put(copy,label(a.external()?"仅当前库生效，执行前会确认新建操作":"已关闭，仍可预先设置新建方式"));
+  put(copy,label(a.external()?"仅对当前库生效，支持新建与打开原文":"已关闭，仍可预先设置新建方式"));
   add(access,copy,0,WRAP_CONTENT);a.spaceHorizontal(access,8);
-  Switch gate=new Switch(a);gate.setChecked(a.external());gate.setClickable(false);gate.setFocusable(false);gate.setEnabled(false);
+  Switch gate=a.toggle("跳转到 Obsidian",a.external());gate.setClickable(false);gate.setFocusable(false);gate.setEnabled(false);
   gate.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-  gate.setThumbTintList(android.content.res.ColorStateList.valueOf(a.external()?a.RED:a.GRAY));
-  gate.setTrackTintList(android.content.res.ColorStateList.valueOf(a.external()?(a.RED&0xffffff)|0x55000000:0x3371687f));
   add(access,gate,WRAP_CONTENT,48);
   access.setContentDescription("跳转到 Obsidian，"+(a.external()?"已开启":"已关闭"));
   access.setOnClickListener(vv->{
    boolean enable=!a.external();
    new ViAlert(a).setTitle(enable?"允许跳转到 Obsidian？":"关闭 Obsidian 联动？")
-    .setMessage(enable?"仅对当前库生效。打开原文可能更新工作区。底部「＋」经确认后可由 Obsidian 打开或新建笔记。":"关闭后，底部「＋」与打开原文将停用。批注仍可复制，已选方式会保留。")
+    .setMessage(enable?"仅对当前库生效。打开原文可能更新工作区。底部「＋」可直接由 Obsidian 打开或新建笔记。":"关闭后，底部「＋」与打开原文将停用。批注仍可复制，已选方式会保留。")
     .setNegativeButton("取消",null).setPositiveButton(enable?"允许":"关闭",(d,i)->{
      if(a.store!=owner)return;
      a.prefs.edit().putBoolean(a.key+"-external",enable).apply();preferences();
     }).show();
   });
   put(links,access);
-  TextView protection=label(Main.READ_ONLY);pad(protection,14,8);put(links,protection);
-  option(links,"plus","底部「＋」新建",Main.QUICK_NAMES[a.quickMode()],this::quickOptions);
-  option(links,"folder","目标库名",a.targetVault(),()->editValue("vault"));
-  LinearLayout mine=group(body,"我的内容");
-  option(mine,"heart","喜欢","",()->profile(1,true));option(mine,"star","本地收藏","",()->profile(2,true));
-  try{
-   android.content.pm.PackageInfo pkg=a.getPackageManager().getPackageInfo(a.getPackageName(),0);
-   a.space(body,16);LinearLayout about=col();about.setBackground(a.bg(a.WHITE,16));about.setClipToOutline(true);
-   option(about,"logo","关于 kukuO",pkg.versionName,()->about(pkg));put(body,about);a.space(body,24);
-  }catch(android.content.pm.PackageManager.NameNotFoundException impossible){throw new IllegalStateException(impossible);}
+  LinearLayout launch=group(body,"打开与新建");
+  option(launch,"plus","轻点「＋」",a.jotFirst()?"随手记":"打开 Obsidian",()->quickGuide(true));
+  option(launch,MODE_ICONS[a.quickMode()],"新建方式",Main.QUICK_NAMES[a.quickMode()],this::quickOptions);
+  TextView protection=label(Main.READ_ONLY);pad(protection,8,12);put(body,protection);
+  }
   a.show(page,3);sc.post(()->sc.scrollTo(0,y));
  }
  void about(android.content.pm.PackageInfo pkg){
@@ -1977,26 +2055,166 @@ final class Experience {
    new ViAlert(a).setTitle(names[i]).setMessage(value).setPositiveButton("知道了",null).show();
   }).setNegativeButton("返回",null).show();
  }
- void quickOptions(){
-  LinearLayout b=sheet("底部「＋」新建");
-  TextView info=label("当前库 · "+a.targetVault()+(a.external()?"":"　跳转已关闭"));ell(info,2);pad(info,6,6);put(b,info);
-  String[] desc={"默认方式，按当前时间生成 17 位文件名","打开或创建今天的日记，需启用日记插件","编辑已锁定，每次修改前需要确认"};
-  String[] symbols={"clock","note","link"};
-  for(int j=0;j<3;j++){
-   int mode=j;boolean on=mode==a.quickMode();
-   LinearLayout choice=row(),words=col();pad(choice,12,14);
-   if(on)choice.setBackground(a.bg(a.soft,16));
-   add(choice,icon(symbols[j],on?a.RED:a.GRAY,null,null),24,32);a.spaceHorizontal(choice,ROW_GAP);
-   put(words,text(Main.QUICK_NAMES[j],16,on?a.RED:a.BLACK,true));a.space(words,4);
-   put(words,label(desc[j]));add(choice,words,0,WRAP_CONTENT);a.spaceHorizontal(choice,6);
-   View status=icon(on?"check":mode==Main.CUSTOM?"arrow":"check",on?a.RED:a.GRAY,null,null);status.setSelected(on);
-   add(choice,status,24,32);choice.setSelected(on);
-   choice.setOnClickListener(v->{
-    if(mode==Main.CUSTOM){unlockUrl();return;}
-    a.prefs.edit().putInt(a.key+"-quick-mode",mode).apply();dismiss();preferences();
-   });
-   a.space(b,6);put(b,choice);
+ Runnable saveJot;
+ void quickGuide(boolean settings){
+  Store owner=a.store;
+  boolean enable=!settings&&!a.external();
+  LinearLayout b=sheet("轻点「＋」时");ModePicker picker=new ModePicker();
+  class Guide {
+   boolean jot=a.jotFirst();
+   int mode=a.quickMode();
+   final LinearLayout choices=col(),target=col();
+   final TextView submit=button("",this::apply);
+   void apply(){
+    if(owner!=a.store)return;
+    SharedPreferences.Editor e=a.prefs.edit().putBoolean(a.key+"-jot-first",jot).putInt(a.key+"-quick-mode",mode);
+    if(enable)e.putBoolean(a.key+"-external",true);
+    e.apply();dismiss();
+    if(settings)preferences();
+    else {
+     a.toast(jot?"长按「＋」打开 Obsidian":"长按「＋」写随手记");
+     a.quick();
+    }
+   }
+   void choose(boolean write){
+    choiceRow(choices,write?"edit":"link",write?"写随手记":"打开 Obsidian",
+     write?"长按打开 Obsidian":"长按写随手记",jot==write,false,()->{if(jot!=write){jot=write;draw();}});
+    a.space(choices,8);
+   }
+   void draw(){
+    choices.removeAllViews();choose(false);choose(true);
+    target.removeAllViews();
+    LinearLayout trigger=option(target,MODE_ICONS[mode],"新建方式",Main.QUICK_NAMES[mode],picker::toggle);
+    picker.bind(target,trigger.getChildAt(trigger.getChildCount()-1),()->mode,m->{mode=m;draw();});
+    submit.setText(!enable?"确定":jot?"开启并写随手记":"开启并打开 Obsidian");
+   }
   }
+  Guide guide=new Guide();guide.draw();put(b,guide.choices);put(b,guide.target);
+  if(enable){
+   TextView info=label("开启联动后，Obsidian 可在「"+a.targetVault()+"」中打开或新建笔记。kukuO 仍只读访问笔记库。");
+   pad(info,6,8);put(b,info);
+  }
+  a.space(b,8);
+  LinearLayout actions=row();
+  if(enable){add(actions,act("取消",15,a.GRAY,this::dismiss),72,48);a.spaceHorizontal(actions,8);}
+  add(actions,guide.submit,0,48);put(b,actions);present(b,false);dialog.setOnKeyListener(picker);
+ }
+ static final String[] MODE_ICONS={"clock","note","link"};
+ void choiceRow(LinearLayout parent,String symbol,String name,String hint,boolean on,boolean edit,Runnable select){
+  boolean unavailable=select==null;
+  int warn=a.dark?0xffff95af:0xffbd284c;
+  LinearLayout item=row(),copy=col();pad(item,14,10);
+  item.setMinimumHeight(dp(52));item.setSelected(on);
+  item.setBackground(a.bg(on?a.soft:a.BG,14));
+  add(item,icon(symbol,unavailable?warn:on?a.RED:a.GRAY,null,null),24,30);a.spaceHorizontal(item,ROW_GAP);
+  put(copy,text(name,15,unavailable?warn:on?a.RED:a.BLACK,true));
+  if(!hint.isEmpty()){a.space(copy,3);put(copy,text(hint,13,unavailable?warn:a.GRAY,false));}
+  add(item,copy,0,WRAP_CONTENT);a.spaceHorizontal(item,8);
+  View mark=icon(edit||unavailable?"arrow":"check",unavailable?warn:on?a.RED:a.GRAY,null,null);
+  mark.setSelected(on);add(item,mark,22,26);
+  item.setForeground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x207c3aed),null,a.bg(-1,14)));
+  item.setOnClickListener(v->{if(unavailable)configureUrl();else select.run();});
+  put(parent,item);
+ }
+ void configureUrl(){
+  if(saveJot!=null)saveJot.run();
+  dismiss();
+  if(a.screen!=3||section!=LINKS){
+   settingsMe=a.screen==ME;
+   if(settingsMe)profileY=profileScroll.getScrollY();
+   section=LINKS;settingsScroll=null;rootY=0;preferences();
+  }
+  unlockUrl();
+ }
+ void modeRows(LinearLayout box,int selected,boolean settings,java.util.function.IntConsumer pick){
+  boolean configured=a.safeTemplate(a.prefs.getString(a.key+"url",""));
+  for(int m=0;m<Main.QUICK_NAMES.length;m++){
+   int mode=m;
+   boolean edit=settings&&mode==Main.CUSTOM;
+   boolean enabled=settings||mode!=Main.CUSTOM||configured;
+   String hint=mode==Main.STAMP?"按当前时间生成 17 位文件名":
+    mode==Main.DAILY?"打开今日日记，需启用日记插件":
+    edit?(selected==mode?"使用中 · 修改前需确认解锁":"修改前需确认解锁"):
+    !configured?"暂不可用，请前往设置":a.carries(mode)?"随手记内容会带入新笔记":"使用当前库已配置的地址";
+   a.space(box,6);
+   choiceRow(box,MODE_ICONS[m],Main.QUICK_NAMES[m],hint,enabled&&selected==m,edit,enabled?()->pick.accept(mode):null);
+  }
+ }
+ // Keep the host dialog, its draft and the editor selection alive while choosing.
+ final class ModePicker implements DialogInterface.OnKeyListener {
+  final LinearLayout options=col();
+  View arrow;
+  java.util.function.IntSupplier current;
+  java.util.function.IntConsumer pick;
+  void bind(LinearLayout parent,View icon,java.util.function.IntSupplier get,java.util.function.IntConsumer select){
+   arrow=icon;current=get;pick=select;
+   collapse();put(parent,options);
+  }
+  void collapse(){
+   options.removeAllViews();options.setVisibility(View.GONE);arrow.setRotation(90);
+  }
+  void toggle(){
+   if(options.getVisibility()==View.VISIBLE){collapse();return;}
+   options.setVisibility(View.VISIBLE);arrow.setRotation(-90);
+   modeRows(options,current.getAsInt(),false,m->{collapse();pick.accept(m);});
+   options.post(()->{if(options.isShown())options.requestRectangleOnScreen(new Rect(0,0,options.getWidth(),options.getHeight()));});
+  }
+  public boolean onKey(DialogInterface d,int key,KeyEvent e){
+   if(key!=KeyEvent.KEYCODE_BACK||options.getVisibility()!=View.VISIBLE)return false;
+   if(e.getAction()==KeyEvent.ACTION_UP)collapse();
+   return true;
+  }
+ }
+ void jot(int initial){
+  Store owner=a.store;String draft=a.key+"-jot-draft";
+  int[] mode={initial};boolean[] sent={false};
+  LinearLayout b=sheet(""),head=row();
+  add(head,text("随手记",17,a.BLACK,true),0,48);
+  ModePicker picker=new ModePicker();
+  TextView target=act("",14,a.RED,picker::toggle);
+  View arrow=icon("arrow",a.RED,null,picker::toggle);
+  arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+  add(head,target,WRAP_CONTENT,48);add(head,arrow,24,48);put(b,head);
+  EditText input=new EditText(a);input.setHint("记下此刻的想法…");input.setTypeface(a.regular);input.setTextSize(16);input.setTextColor(a.BLACK);input.setHintTextColor(a.GRAY);
+  input.setBackground(a.bg(a.soft,14));input.setGravity(Gravity.TOP|Gravity.START);pad(input,14,12);
+  input.setMinLines(3);input.setMaxLines(6);input.setText(a.prefs.getString(draft,""));input.setSelection(input.length());
+  TextView hint=label("");pad(hint,4,9);
+  TextView done=button("",()->{
+   if(a.store!=owner)return;
+   String value=input.getText().toString();
+   if(!a.launchQuick(mode[0],value))return;
+   sent[0]=true;a.prefs.edit().remove(draft).apply();dismiss();
+  });
+  Runnable update=()->{
+   target.setText(Main.QUICK_NAMES[mode[0]]);
+   boolean empty=input.length()==0,carry=a.carries(mode[0]);
+   hint.setText(empty?"":carry?"内容将写入新笔记，无需粘贴。":"打开后，在 Obsidian 中粘贴。");
+   inline(done,empty||carry?"link":"forward",17);
+   done.setText(empty?"打开 Obsidian":carry?"在 Obsidian 中新建":"复制并打开 Obsidian");
+  };
+  picker.bind(b,arrow,()->mode[0],m->{mode[0]=m;update.run();});
+  a.space(b,8);put(b,input);put(b,hint);
+  input.addTextChangedListener(new Watch(){public void afterTextChanged(Editable e){if(e.length()<=1||hint.getText().length()==0)update.run();}});
+  update.run();add(b,done,MATCH_PARENT,48);present(b,true);
+  Dialog d=dialog;d.setOnKeyListener(picker);
+  Runnable save=()->{
+   if(sent[0])return;
+   if(input.length()==0)a.prefs.edit().remove(draft).apply();
+   else a.prefs.edit().putString(draft,input.getText().toString()).apply();
+  };
+  saveJot=save;
+  d.setOnDismissListener(ignored->{save.run();if(saveJot==save)saveJot=null;if(dialog==d)dialog=null;});
+  input.requestFocus();
+ }
+ void quickOptions(){
+  LinearLayout b=sheet("新建方式");
+  TextView info=label("当前库 · "+a.targetVault()+(a.external()?"":"　跳转已关闭"));ell(info,2);pad(info,6,6);put(b,info);
+  Store owner=a.store;
+  modeRows(b,a.quickMode(),true,mode->{
+   if(a.store!=owner)return;
+   if(mode==Main.CUSTOM){unlockUrl();return;}
+   a.prefs.edit().putInt(a.key+"-quick-mode",mode).apply();dismiss();preferences();
+  });
   a.space(b,12);cancel(b);present(b,false);
  }
  void unlockUrl(){
@@ -2009,7 +2227,7 @@ final class Experience {
  private void customEditor(Store owner){
   LinearLayout b=sheet("自定义 URL");
   put(b,label("本次编辑有效，退出后自动锁定。保存后底部「＋」将使用此地址。"));a.space(b,12);
-  EditText input=new EditText(a);input.setTextSize(15);input.setTextColor(a.BLACK);input.setBackground(a.bg(a.BG,12));pad(input,12,12);
+  EditText input=new EditText(a);input.setTypeface(a.regular);input.setTextSize(15);input.setTextColor(a.BLACK);input.setBackground(a.bg(a.BG,12));pad(input,12,12);
   input.setMinLines(2);input.setMaxLines(5);input.setContentDescription("自定义 URL 模板");
   input.addTextChangedListener(new Watch(){
    public void afterTextChanged(Editable value){if(input.getError()!=null)input.setError(null);}
@@ -2021,6 +2239,13 @@ final class Experience {
   add(presets,act("时间戳示例",13,a.RED,()->input.setText(Main.DEFAULT)),0,44);
   add(presets,act("文件夹示例",13,a.RED,()->input.setText("obsidian://new?vault={vault}&file=收件箱/{time}")),0,44);
   put(b,presets);
+  put(b,label("新建时可用 {text} 带入随手记内容。留空时不传入正文。"));
+  add(b,act("插入随手记内容",14,a.RED,()->{
+   String url=input.getText().toString().trim();
+   if(!url.startsWith("obsidian://new?")){input.setError("仅新建笔记支持带入内容");return;}
+   if(!url.contains("&content={text}"))input.setText(url+"&content={text}");
+   input.setSelection(input.length());
+  }),MATCH_PARENT,42);
   LinearLayout actions=row();
   add(actions,act("取消",15,a.GRAY,this::dismiss),86,48);
   add(actions,button("保存并启用",()->{
@@ -2031,20 +2256,18 @@ final class Experience {
    dismiss();preferences();
   }),0,48);put(b,actions);present(b,true);input.requestFocus();
  }
- void editValue(String key){
-  if(key.equals("url")){unlockUrl();return;}
-  boolean nick=key.equals("nick");
-  String def=nick?"我":a.store.name;
-  LinearLayout b=sheet(nick?"昵称":"Obsidian 库名");
-  put(b,label(nick?"显示在个人主页和批注里，仅用于当前库。":"填写 Obsidian 中的库名，用于打开原文和底部「＋」。"));a.space(b,14);
+ void editNickname(){
+  String def="我";
+  LinearLayout b=sheet("昵称");
+  put(b,label("显示在个人主页和批注里，仅用于当前库。"));a.space(b,14);
   EditText input=new EditText(a);input.setTextColor(a.BLACK);input.setTextSize(16);input.setBackground(a.bg(a.BG,12));pad(input,12,12);
   input.setSingleLine();
-  input.setText(a.prefs.getString(a.key+key,def));input.setSelection(input.length());put(b,input);a.space(b,15);
+  input.setText(nickname());input.setSelection(input.length());put(b,input);a.space(b,15);
   LinearLayout actions=row();add(actions,act("恢复默认",14,a.GRAY,()->input.setText(def)),0,48);
   add(actions,button("保存",()->{
    String s=input.getText().toString().trim();if(s.isEmpty())s=def;
-   if(nick&&s.codePointCount(0,s.length())>24){input.setError("昵称最多 24 个字");return;}
-   a.prefs.edit().putString(a.key+key,s).apply();dismiss();redrawProfile();if(nick)editProfile();
+   if(s.codePointCount(0,s.length())>24){input.setError("昵称最多 24 个字");return;}
+   a.prefs.edit().putString(a.key+"nick",s).apply();dismiss();redrawProfile();editProfile();
   }),0,46);put(b,actions);present(b,true);input.requestFocus();
  }
  void redrawProfile(){if(a.screen==3)preferences();else if(a.screen==ME){profileY=profileScroll.getScrollY();profile(tab,false);}}
@@ -2053,7 +2276,7 @@ final class Experience {
   LinearLayout header=row();pad(header,14,12);add(header,avatar(),50,50);a.spaceHorizontal(header,12);
   TextView shown=text(nickname(),18,-1,true);ell(shown,1);add(header,shown,0,WRAP_CONTENT);
   FrameLayout sample=banner(header);round(sample,16);put(b,sample);a.space(b,8);
-  option(b,"me","昵称",nickname(),()->editValue("nick"));
+  option(b,"me","昵称",nickname(),this::editNickname);
   for(boolean face:new boolean[]{true,false}){
    String title=face?"头像":"主页背景";
    option(b,face?"art":"theme","更换"+title,"",()->{
@@ -2076,7 +2299,7 @@ final class Experience {
     LinearLayout b=sheet(face?"调整头像":"调整主页背景");
     Portrait crop=new Portrait(a,img,face);put(b,crop);a.space(b,12);
     put(b,label("拖动图片调整位置，滑动下方滑块缩放"));
-    SeekBar zoom=new SeekBar(a);zoom.setMax(300);zoom.setContentDescription("缩放图片");
+    SeekBar zoom=a.slider();zoom.setMax(300);zoom.setContentDescription("缩放图片");
     zoom.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
      public void onStartTrackingTouch(SeekBar s){}
      public void onStopTrackingTouch(SeekBar s){}

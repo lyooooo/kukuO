@@ -9,6 +9,7 @@ final class ExportPlan {
  final ShareCard card;
  final int width,height,previewWidth,previewHeight,top,bottom,paper;
  final ArrayList<Integer> cuts,lines;
+ final ChapterPages chapters=new ChapterPages();
  static final int PAGE=7850;
  ExportPlan(ImageExport e){
   editor=e;paper=e.a.readerPaper;
@@ -19,23 +20,38 @@ final class ExportPlan {
    width=w+2*p;height=scaled(bottom-top,w)+2*p;
    previewWidth=small+2*pad(small);previewHeight=scaled(bottom-top,small)+2*pad(small);
    cuts=new ArrayList<>();lines=new ArrayList<>();
-   for(int i=e.first;i<e.last;i++){
-    int end=e.ends.get(i),next=e.tops.get(i+1);
-    if(end<=next)cuts.add(p+scaled(end+(next-end)/2-top,w));
+   for(int i=e.first;i<=e.last;i++){
+    int before=0;
+    if(i>e.first){
+     int end=e.ends.get(i-1),next=e.tops.get(i);
+     // DOM rectangles round the previous bottom up and the next top down.
+     before=end<=next+1?p+scaled(next+(end-next)/2-top,w):-1;
+     if(before>0&&before<height)cuts.add(before);
+    }
+    if(!e.separator(i))chapters.block(before,e.headings.get(i));
    }
   }else{
-   top=bottom=0;card=new ShareCard(e);card.measure();
+   top=bottom=0;card=new ShareCard(e);card.measure(chapters);
    width=1080;height=card.height;previewWidth=540;previewHeight=(height+1)/2;
    cuts=card.cuts;lines=card.lineCuts;
   }
   if(height<1||height>StripPng.MAX_HEIGHT)throw new IllegalArgumentException();
+  chapters.protect(cuts,lines);
  }
  int pad(int width){return Math.max(1,width/24);}
  int scaled(int h,int w){return (int)Math.ceil(h*((double)w/editor.sourceWidth()));}
  void draw(Bitmap image,boolean preview,int y,int rows){
   Canvas c=new Canvas(image);
   c.clipRect(0,0,image.getWidth(),rows);
-  c.translate(0,-y);
+  c.translate(0,-y);paint(c,preview);
+ }
+ // Scale the final export coordinates after slicing. Preview padding can round differently.
+ void drawPage(Bitmap tile,int from,int y){
+  Canvas c=new Canvas(tile);
+  c.translate(0,-y);float scale=(float)previewWidth/width;c.scale(scale,scale);
+  c.translate(0,-from);paint(c,false);
+ }
+ private void paint(Canvas c,boolean preview){
   if(card!=null){
    if(preview)c.scale(.5f,.5f);
    try{card.draw(c);}finally{card.c=null;}
@@ -55,19 +71,12 @@ final class ExportPlan {
   for(int p:points)if(p>=lo&&p<=hi&&(best<0||Math.abs(p-target)<Math.abs(best-target)))best=p;
   return best;
  }
- int[] pages(){
-  ArrayList<Integer> ends=new ArrayList<>();ends.add(0);
-  int at=0;
-  while(height-at>PAGE){
-   int remaining=height-at,n=(remaining+PAGE-1)/PAGE,target=at+remaining/n;
-   int lo=at+Math.max(1,(target-at)/2),hi=Math.min(height-800,at+PAGE);
-   int cut=nearest(cuts,lo,hi,target);
-   if(cut<0)cut=nearest(lines,lo,hi,target);
-   // Very tall indivisible panels are sliced without dropping or repeating pixels.
-   at=cut<0?target:cut;ends.add(at);
-  }
-  ends.add(height);
-  int[] result=new int[ends.size()];for(int i=0;i<result.length;i++)result[i]=ends.get(i);
-  return result;
+ // The selector, preview and exporter share the same boundaries for each depth.
+ private final int[][] byDepth=new int[7][];
+ int[] pages(){return pages(0);}
+ int[] pages(int preferred){
+  int depth=chapters.level(preferred);
+  if(byDepth[depth]==null)byDepth[depth]=chapters.plan(depth,height,cuts,lines);
+  return byDepth[depth];
  }
 }

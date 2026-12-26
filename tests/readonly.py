@@ -13,6 +13,9 @@ for forbidden in ['FLAG_GRANT_WRITE_URI_PERMISSION','openOutputStream(', 'create
     assert forbidden not in src, forbidden
 assert src.count('ACTION_OPEN_DOCUMENT_TREE') == src.count('ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)') == 1
 assert 'takePersistableUriPermission(t,Intent.FLAG_GRANT_READ_URI_PERMISSION)' in src
+assert src.count('openAssetFileDescriptor(')==1
+assert 's.cr.openAssetFileDescriptor(s.uri(doc),"r")' in src
+src=src.replace('s.cr.openAssetFileDescriptor(s.uri(doc),"r")','')
 for api in re.findall(r'\b(?:cr|getContentResolver\(\))\.(\w+)\(',src):
     assert api in {'query','openInputStream','takePersistableUriPermission','releasePersistableUriPermission','registerContentObserver','unregisterContentObserver','getPersistedUriPermissions'},api
 assert '<uses-permission' not in Path('AndroidManifest.xml').read_text()

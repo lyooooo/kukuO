@@ -14,9 +14,13 @@ final class StripPreview extends Drawable {
  final Paint paint=new Paint(Paint.FILTER_BITMAP_FLAG);
  final Rect visible=new Rect();
  boolean failed;
- StripPreview(ImageExport e,ExportPlan p){editor=e;plan=p;}
+ final int from,height;
+ StripPreview(ImageExport e,ExportPlan p){editor=e;plan=p;from=-1;height=p.previewHeight;}
+ StripPreview(ImageExport e,ExportPlan p,int start,int end){
+  editor=e;plan=p;from=start;height=Math.max(1,Math.round((end-start)*(float)p.previewWidth/p.width));
+ }
  public int getIntrinsicWidth(){return plan.previewWidth;}
- public int getIntrinsicHeight(){return plan.previewHeight;}
+ public int getIntrinsicHeight(){return height;}
  public int getOpacity(){return PixelFormat.OPAQUE;}
  public void setAlpha(int a){paint.setAlpha(a);}
  public void setColorFilter(ColorFilter f){paint.setColorFilter(f);}
@@ -26,25 +30,26 @@ final class StripPreview extends Drawable {
   int top=editor.scroll.getScrollY()-v.getTop();
   visible.set(0,top,v.getWidth(),top+editor.scroll.getHeight());
   int step=StripPng.ROWS;
-  float scale=Math.min((float)v.getWidth()/plan.previewWidth,(float)v.getHeight()/plan.previewHeight);
+  float scale=Math.min((float)v.getWidth()/plan.previewWidth,(float)v.getHeight()/height);
   if(scale<=0)return;
-  float offset=(v.getHeight()-scale*plan.previewHeight)/2;
+  float offset=(v.getHeight()-scale*height)/2;
   int start=Math.max(0,(int)((visible.top-offset)/scale)-1);
-  int end=Math.min(plan.previewHeight,(int)Math.ceil((visible.bottom-offset)/scale)+1);
+  int end=Math.min(height,(int)Math.ceil((visible.bottom-offset)/scale)+1);
   try{
    for(int y=start/step*step;y<end;y+=step){
     Bitmap tile=tiles.get(y);
     if(tile==null){
      if(editor.plan!=plan)continue;
-     int h=Math.min(step,plan.previewHeight-y);
+     int h=Math.min(step,height-y);
      tile=Bitmap.createBitmap(plan.previewWidth,h,Bitmap.Config.ARGB_8888);
-     plan.draw(tile,true,y,h);tiles.put(y,tile);
+     if(from<0)plan.draw(tile,true,y,h);else plan.drawPage(tile,from,y);
+     tiles.put(y,tile);
     }
     c.drawBitmap(tile,0,y,paint);
    }
   }catch(RuntimeException|OutOfMemoryError ex){
    failed=true;tiles.evictAll();
-   v.post(()->{if(editor.plan==plan){editor.plan=null;editor.hint.setText("预览失败，请缩小范围后重试");}});
+   v.post(()->{if(editor.plan==plan&&v.getDrawable()==this){editor.plan=null;editor.hint.setText("预览失败，请缩小范围后重试");}});
   }
  }
 }

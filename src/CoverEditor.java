@@ -1,7 +1,6 @@
 package app.weizhuang.biji;
 
 import android.app.*;
-import android.content.res.ColorStateList;
 import android.graphics.*;
 import android.text.*;
 import android.view.*;
@@ -121,8 +120,7 @@ final class CoverEditor {
   ux.put(b,field);field.setVisibility(View.GONE);
   range=ux.col();selection=new Selection();selection.setBackground(a.bg(a.BG,16));
   ux.add(range,selection,MATCH_PARENT,172);
-  seek=new SeekBar(a);seek.setEnabled(false);seek.setContentDescription("全文位置");
-  seek.setProgressTintList(ColorStateList.valueOf(a.RED));seek.setThumbTintList(ColorStateList.valueOf(a.RED));
+  seek=a.slider();seek.setEnabled(false);seek.setContentDescription("全文位置");
   seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
    public void onStartTrackingTouch(SeekBar s){}
    public void onStopTrackingTouch(SeekBar s){jump(s.getProgress(),true);}
@@ -248,7 +246,8 @@ final class CoverEditor {
    // Recompute only on explicit reset. Older indexes did not retain list boundaries.
    try{
     String body=Notes.body(db.raw(row.doc,131072));
-    if(!body.isEmpty())rows.get(0).samples=Notes.excerpts(body,new Random(fresh));
+    Vault current=db.vault;
+    if(!body.isEmpty())rows.get(0).samples=Notes.excerptsBody(body,new Random(fresh),current==null||current.isTemplate(row.path)?null:current.templates);
    }catch(IOException|RuntimeException ignored){}
    new ExcerptPicker().select(db,rows,fresh,covers.choices,covers.glyphs);
    Row r=rows.get(0);
@@ -263,7 +262,8 @@ final class CoverEditor {
   if(book==null||book.length==0)return;
   int pos=Math.max(0,Math.min(book.length-1,absolute));
   int block=Math.max(0,pos/CoverBook.BLOCK-1);
-  int request=++revision;
+  // Locating existing text after the read must not cancel an explicit auto-generation.
+  int request=select?++revision:revision;
   if(block==first){locate(pos,select);return;}
   a.images.execute(()->{
    if(closed||revision!=request)return;

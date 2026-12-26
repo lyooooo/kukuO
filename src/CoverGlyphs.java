@@ -14,14 +14,7 @@ final class CoverGlyphs {
  CoverGlyphs(Covers owner){covers=owner;}
  void clear(){probes.evictAll();}
  Probe probe(Style style){
-  Typeface font=null;
-  if(!style.face.isEmpty()){
-   font=covers.faces.get(style.face);
-   if(font==null)try{
-    font=new Typeface.Builder(covers.file(style.face)).build();
-    if(font!=null)covers.faces.put(style.face,font);
-   }catch(RuntimeException ignored){}
-  }
+  Typeface font=covers.font(style.face);
   if(font==null)font=Covers.builtin(style);
   Probe p=probes.get(font);
   if(p==null){p=new Probe(font);probes.put(font,p);}

@@ -51,6 +51,7 @@ class Covers {
   unified=a.prefs.getBoolean(pref+"-same",false);
   minLines=a.prefs.getInt(pref+"-lo",6);maxLines=a.prefs.getInt(pref+"-hi",12);
   for(Style s:styles){
+   checkFace(s);
    if(!photos.contains(s.photo))s.photo="";
    if(!s.icon.isEmpty()&&!icons.contains(s.icon))s.icon("");
   }
@@ -69,22 +70,39 @@ class Covers {
  volatile Style[] choices=Style.defaults().toArray(new Style[0]);
  final LruCache<String,Style> frozen=new LruCache<>(48);
  void prepare(Store store,ExcerptPicker picker,List<Store.Row> rows,long seed){
-  store.loadCovers(rows);
-  picker.select(store,rows,seed,choices,glyphs);
+  prepare(store,picker,rows,seed,false);
  }
- Style resolve(Store.Row r,long key){
+ void prepare(Store store,ExcerptPicker picker,List<Store.Row> rows,long seed,boolean recommend){
+  Style[] pool=choices;store.loadCovers(rows);
+  if(recommend){
+   store.markForReroll(rows,seed);
+   for(Store.Row r:rows)if(r.priorSeed>=0){
+    long next=seed;
+    for(int n=0;n<16;n++){
+     Style choice=pool[(int)(Style.mix(r.id,next)%pool.length)];
+     if(next!=r.priorSeed&&(pool.length==1||!choice.json().toString().equals(r.lockedStyle)))break;
+     next=Style.mix(r.id+n+1,next);
+    }
+    r.coverSeed=next;r.lockedStyle=null;r.excerpt=null;
+   }
+  }
+  picker.select(store,rows,seed,pool,glyphs);
+ }
+ Style resolve(Store.Row r,long key){return resolve(r,key,false);}
+ Style resolve(Store.Row r,long key,boolean snapshot){
   if(r.lockedStyle==null)return style(key);
   String cacheKey=(r.manual?"M":"A")+r.lockedStyle;
   Style old=frozen.get(cacheKey);
   if(old==null){
-   try{old=new Style(new JSONArray(r.lockedStyle));}catch(JSONException bad){return replaceMissing(r,key);}
+   try{old=new Style(new JSONArray(r.lockedStyle));}catch(JSONException bad){return snapshot?style(key):replaceMissing(r,key);}
    Style match=null;
    for(Style current:styles)if(old.uid.isEmpty()?current.name.equals(old.name):current.uid.equals(old.uid)){
     match=current;break;
    }
    if(match==null||old.bg<0||old.bg>=Style.BG.length||old.font<0||old.font>=Style.FONT.length||
-     old.min<1||old.max<old.min||old.max>18||old.size<1)return replaceMissing(r,key);
+     old.min<1||old.max<old.min||old.max>18||old.size<1)return snapshot?style(key):replaceMissing(r,key);
    if(!r.manual){old.min=unified?minLines:match.min;old.max=unified?maxLines:match.max;}
+   checkFace(old);
    if(!photos.contains(old.photo))old.photo="";
    if(!old.icon.isEmpty()&&!icons.contains(old.icon))old.icon("");
    frozen.put(cacheKey,old);
@@ -113,9 +131,10 @@ class Covers {
   // A random target is a ceiling. Avoid squeezing medium excerpts into tall, narrow columns.
   return Math.min(target,Math.min(shortLimit,Math.max(4,(int)(em/6.6f))));
  }
- int height(Store.Row r,int width){
+ int height(Store.Row r,int width){return height(r,width,false);}
+ int height(Store.Row r,int width,boolean snapshot){
   if(r.cover!=null)return width*(91+(int)(r.id%6)*7)/100;
-  long k=Style.mix(r.id,r.coverSeed<0?a.pivot:r.coverSeed);Style s=resolve(r,k);
+  long k=Style.mix(r.id,r.coverSeed<0?a.pivot:r.coverSeed);Style s=resolve(r,k,snapshot);
   String text=r.excerpt!=null?r.excerpt:Style.choose(r.samples,r.cardTitle(),k);
   return textHeight(s,text,k,width);
  }
@@ -127,18 +146,19 @@ class Covers {
   int header=s.pet>0?width*39/100:width/4;
   return Math.max(width*9/10,Math.min(width*Math.min(MAX_HEIGHT_TENTHS,23+Math.max(0,rows-10))/10,header+rows*Math.min(a.dp(s.size)*3/2,width/5)));
  }
- View card(Store.Row r){
+ View card(Store.Row r){return card(r,false);}
+ View card(Store.Row r,boolean snapshot){
   long seed=r.coverSeed<0?a.pivot:r.coverSeed,k=Style.mix(r.id,seed);
-  Style s=resolve(r,k);
+  Style s=resolve(r,k,snapshot);
   String text=r.excerpt!=null?r.excerpt:Style.choose(r.samples,r.cardTitle(),k);
   Art art=new Art(s,text,k);
   Store owner=a.store;
-  if(r.cover==null&&r.lockedStyle==null&&owner!=null){
+  if(!snapshot&&r.cover==null&&r.lockedStyle==null&&owner!=null){
    art.pin=()->{
     if(a.store!=owner||r.lockedStyle!=null)return;
     String json=s.json().toString();
     r.lockedStyle=json;r.excerpt=text;r.coverSeed=seed;
-    a.io.execute(()->owner.pin(r.id,json,text,seed,false));
+    a.io.execute(()->{if(r.priorSeed>=0)owner.repin(r,json,text,seed);else owner.pin(r.id,json,text,seed,false);});
    };
   }
   return art;
@@ -226,47 +246,50 @@ class Covers {
   Style s; String text;long seed;Bitmap image,sticker;Typeface face;
   final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
   final ArrayList<String> lines=new ArrayList<>();
-  volatile boolean mounted;boolean loading;Runnable pin;
+  volatile int mount;boolean loading;Runnable pin;
   float textSize,lineHeight;
   Art(Style style,String t,long key){
    super(a);s=new Style(style.json());seed=key;
    if(t.length()>180){graphemes.setText(t);text=t.substring(0,graphemes.preceding(181));graphemes.setText("");}
    else text=t;
-   face=builtin(s);
+   face=FontPage.ROUND.equals(s.face)?a.regular:builtin(s);
    setContentDescription(t);
   }
-  protected void onDetachedFromWindow(){mounted=false;super.onDetachedFromWindow();}
+  protected void onDetachedFromWindow(){mount++;loading=false;super.onDetachedFromWindow();}
   protected void onAttachedToWindow(){
-   super.onAttachedToWindow();mounted=true;if(pin!=null){pin.run();pin=null;}
+   super.onAttachedToWindow();int ticket=++mount;if(pin!=null){pin.run();pin=null;}
    String src=!s.photo.isEmpty()?s.photo:s.bg==2?"asset:sun.jpg":s.bg==6?"asset:road.jpg":"";
    if(s.pet>0)sticker=s.icon.isEmpty()?pets.get(s.pet):a.cache.get("art/"+s.icon);
    if(!src.isEmpty())image=a.cache.get("art/"+src);
    Typeface cached=s.face.isEmpty()?null:faces.get(s.face);
    if(cached!=null&&cached!=face){face=cached;compose();invalidate();}
-   boolean needImage=image==null&&!src.isEmpty(),needFont=cached==null&&!s.face.isEmpty();
+   boolean needImage=image==null&&!src.isEmpty(),needFont=cached==null&&FontPage.imported(s.face);
    if(!needImage&&!needFont&&(s.pet==0||sticker!=null))return;
+   boolean needSticker=s.pet>0&&sticker==null;
    loading=true;
    a.images.execute(()->{
-    if(!mounted)return;
+    if(ticket!=mount)return;
+    Bitmap art=null,paper=null;Typeface font=null;
     try{
-     if(s.pet>0&&sticker==null){
-      Bitmap b=s.icon.isEmpty()?loadPicture("asset:pet"+s.pet+".png"):loadLocal(s.icon,384);
-      if(b!=null)a.runOnUiThread(()->{
-       if(s.icon.isEmpty())pets.put(s.pet,b);else a.cache.put("art/"+s.icon,b);
-       sticker=b;invalidate();
-      });
+     if(needSticker)art=s.icon.isEmpty()?loadPicture("asset:pet"+s.pet+".png"):loadLocal(s.icon,384);
+     if(needImage&&mount==ticket){
+      paper=a.cache.get("art/"+src);
+      if(paper==null)paper=loadPicture(src);
      }
-     if(needImage&&mounted){
-      Bitmap b=a.cache.get("art/"+src);
-      if(b==null){b=loadPicture(src);if(b!=null)a.cache.put("art/"+src,b);}
-      Bitmap out=b;post(()->{image=out;invalidate();});
+     if(needFont&&mount==ticket)font=font(s.face);
+    }catch(Exception ignored){}
+    Bitmap badge=art,background=paper;Typeface family=font;
+    a.runOnUiThread(()->{
+     if(ticket!=mount)return;
+     loading=false;
+     if(badge!=null){
+      if(s.icon.isEmpty())pets.put(s.pet,badge);else a.cache.put("art/"+s.icon,badge);
+      sticker=badge;
      }
-     if(needFont&&mounted){
-      Typeface font=faces.get(s.face);
-      if(font==null){font=new Typeface.Builder(file(s.face)).build();if(font!=null)faces.put(s.face,font);}
-      Typeface out=font;if(out!=null)post(()->{face=out;compose();invalidate();});
-     }
-    }catch(Exception ignored){}finally{post(()->loading=false);}
+     if(background!=null){a.cache.put("art/"+src,background);image=background;}
+     if(family!=null){face=family;compose();}
+     invalidate();
+    });
    });
   }
   protected void onSizeChanged(int w,int h,int ow,int oh){compose();}
@@ -291,33 +314,36 @@ class Covers {
    textSize=Math.min(a.dp(s.size),Math.min(w*.139f,area/1.43f));
    p.setTextSize(textSize);
    if(rest.indexOf(10)>=0){
-    // Each item begins a new row. Wrap within it without collapsing the next item.
-    textSize=Math.min(textSize,area/(count*1.43f));lineHeight=textSize*1.43f;p.setTextSize(textSize);
-    String[] items=rest.split("\n+");
-    for(int i=0;i<items.length;i++){
+    // Reserve a line for each following item. A short list should not shrink
+    // to fit unused rows when the selected style permits up to 18 lines.
+    String[] items=rest.split("\\n+");
+    int needed=0;
+    for(String item:items)needed+=Math.max(1,(int)Math.ceil(p.measureText(item)/width));
+    int planned=Math.min(count,needed);
+    textSize=Math.min(textSize,area/(planned*1.43f));lineHeight=textSize*1.43f;p.setTextSize(textSize);
+    for(int i=0;i<items.length&&lines.size()<count;i++){
      String part=items[i].trim();if(part.isEmpty())continue;
-     int reserve=Math.min(items.length-i-1,Math.max(0,count-lines.size()-1));
-     while(!part.isEmpty()&&lines.size()<count){
-      int free=count-lines.size()-reserve;
-      if(free<=1){
-       boolean more=lines.size()==count-1&&i<items.length-1;
-       String last=part+(more?"…":"");
-       lines.add(TextUtils.ellipsize(last,new android.text.TextPaint(p),width,TextUtils.TruncateAt.END).toString());break;
-      }
-      int cut=p.breakText(part,true,width,null);
-      if(cut==0)cut=Character.charCount(part.codePointAt(0));
-      if(cut<part.length()){
-       int boundary=cut;
-       while(boundary>0&&((latin(part.charAt(boundary-1))&&latin(part.charAt(boundary)))||numericJoin(part,boundary)||Character.isLowSurrogate(part.charAt(boundary))||CLOSE.indexOf(part.charAt(boundary))>=0))boundary--;
-       if(boundary>1)cut=boundary;
-      }
-      lines.add(part.substring(0,cut).trim());part=part.substring(cut).trim();
+     int remaining=Math.min(count,(int)(area/lineHeight+.01f))-lines.size();
+     if(remaining<=0)break;
+     int free=Math.max(1,remaining-(items.length-i-1));
+     if(remaining==1&&i+1<items.length)part+="…";
+     int budget=Math.min(free,Math.max(1,(int)Math.ceil(p.measureText(part)/width)));
+     int begin=lines.size();
+     balanced(part,width,budget);
+     // A word moved to the next line may need one more row than the width estimate.
+     if(free>budget&&lines.size()>begin&&lines.get(lines.size()-1).endsWith("…")&&!part.endsWith("…")
+        &&(lines.size()+1+items.length-i-1)*lineHeight<=area){
+      lines.subList(begin,lines.size()).clear();balanced(part,width,budget+1);
      }
-     if(lines.size()>=count)break;
     }
     return;
    }
    float measured=p.measureText(rest);
+   // A small size adjustment is less disruptive than a lone trailing glyph.
+   if(measured>width&&measured<=width*1.10f){
+    textSize*=width/measured*.99f;p.setTextSize(textSize);lineHeight=textSize*1.43f;
+    if(p.measureText(rest)<=width){lines.add(rest);return;}
+   }
    float em=measured/textSize;
    int target=count;
    count=rowsFor(target,em);
@@ -328,7 +354,11 @@ class Covers {
    if(p.measureText(rest)>width)textSize=Math.min(textSize,area/(count*1.43f));
    lineHeight=textSize*1.43f;
    p.setTextSize(textSize);
+   balanced(rest,width,count);
+  }
+  void balanced(String rest,float width,int count){
    if(p.measureText(rest)<=width){lines.add(rest);return;}
+   int origin=lines.size();
    // Work on code point boundaries and use the actual glyph widths of the selected font.
    int n=rest.codePointCount(0,rest.length());
    int[] offsets=new int[n+1];float[] advance=new float[n+1];
@@ -350,6 +380,8 @@ class Covers {
     else if(words.isBoundary(pos))penalty[i]=2.4f;
     else penalty[i]=9;
     if(OPEN.indexOf(next)>=0){penalty[i]=0;separate[i]=closing[i];}
+    if(i==1&&"•☐☑".indexOf(ch)>=0)legal[i]=false;
+    if(i>1&&Character.isWhitespace(ch)&&"•☐☑".indexOf(rest.codePointAt(offsets[i-2]))>=0)legal[i]=false;
     if(!pause[i]&&"油液粉酱茶酒汤剂".indexOf(next)>=0)penalty[i]+=9;
     if(!pause[i]&&"的了和与在是把就也对从被到".indexOf(next)>=0)penalty[i]+=4;
     if("一二三四五六七八九十几".indexOf(ch)>=0&&i<n)penalty[i]+=6;
@@ -423,7 +455,7 @@ class Covers {
 
      line=line+"…";
     }
-    if(!line.isEmpty())lines.add(0,line);end=start;
+    if(!line.isEmpty())lines.add(origin,line);end=start;
    }
   }
   protected void onDraw(Canvas c){
@@ -556,14 +588,12 @@ class Covers {
    a.add(line,new Art(s,"慢慢来",sample),68,82,0);
    LinearLayout info=a.box(true);
    a.add(info,a.txt(s.name,16,a.BLACK,true),MATCH_PARENT,32,0);
-   String family=s.face.isEmpty()?Style.FONT[s.font]:"自定义";
+   String family=s.face.isEmpty()?Style.FONT[s.font]:Notes.cut(FontPage.name(this,s.face),10);
    TextView meta=a.txt(family+" · "+rangeText(unified?minLines:s.min,unified?maxLines:s.max),13,a.GRAY,false);
    meta.setTag(family);rangeLabels.add(meta);a.add(info,meta,MATCH_PARENT,25,0);
    a.add(line,info,0,80,1);
    line.setOnClickListener(v->edit(idx));
-   Switch toggle=new Switch(a);toggle.setChecked(s.enabled);
-   toggle.setThumbTintList(new android.content.res.ColorStateList(new int[][]{{android.R.attr.state_checked},{}},new int[]{a.RED,a.GRAY}));
-   toggle.setTrackTintList(new android.content.res.ColorStateList(new int[][]{{android.R.attr.state_checked},{}},new int[]{(a.RED&0xffffff)|0x55000000,0x3371687f}));
+   Switch toggle=a.toggle("启用"+s.name,s.enabled);
    toggle.setOnClickListener(v->{
     if(!toggle.isChecked()&&active.size()==1){toggle.setChecked(true);a.toast("请至少保留一套启用样式");return;}
     s.enabled=toggle.isChecked();save();int y=scroll.getScrollY();list();scroll.post(()->scroll.scrollTo(0,y));
@@ -579,20 +609,18 @@ class Covers {
  void picker(String title,String[] names,int selected,java.util.function.IntConsumer done){
   new ViAlert(a).setTitle(title).setSingleChoiceItems(names,selected,(d,i)->{d.dismiss();done.accept(i);editor();}).show();
  }
- void files(boolean font){
-  String[] names=dir.list((d,n)->n.startsWith(font?"f_":"i_"));
-  if(names==null)names=new String[0];
-  Arrays.sort(names);final String[] keys=names;
-  String[] builtin=font?Style.FONT:Style.BG;
-  String[] labels=Arrays.copyOf(builtin,builtin.length+keys.length);
-  for(int i=0;i<keys.length;i++)labels[builtin.length+i]=label(keys[i]);
-  String current=font?draft.face:draft.photo;
-  int pick=current.isEmpty()?(font?draft.font:draft.bg):builtin.length+Arrays.asList(keys).indexOf(current);
-  picker(font?"选择字体":"选择背景",labels,pick,i->{
-   String key=i>=builtin.length?keys[i-builtin.length]:"";
-   if(font){draft.face=key;if(key.isEmpty())draft.font=i;}
-   else{draft.photo=key;if(key.isEmpty())draft.bg=i;}
-  });
+ Typeface font(String key){
+  if(FontPage.ROUND.equals(key))return a.regular;
+  if(!FontPage.imported(key))return null;
+  Typeface got=faces.get(key);
+  if(got==null)try{
+   got=new Typeface.Builder(file(key)).build();
+   if(got!=null)faces.put(key,got);
+  }catch(RuntimeException ignored){}
+  return got;
+ }
+ void checkFace(Style s){
+  if(!s.face.isEmpty()&&!FontPage.ROUND.equals(s.face)&&(!FontPage.imported(s.face)||!file(s.face).isFile()))s.face="";
  }
  class LineRange extends View {
   final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -849,17 +877,8 @@ class Covers {
   a.space(range,5);a.add(content,range,MATCH_PARENT,WRAP_CONTENT,0);
   a.add(content,a.txt("行数适用于本样式的已有封面，底图与摘录不变",12,a.GRAY,false),MATCH_PARENT,32,0);
   }
-  button("字体   ·   "+(draft.face.isEmpty()?Style.FONT[draft.font]:label(draft.face)),()->files(true));
-  TextView size=a.txt("字号   "+draft.size,14,a.BLACK,true);a.add(content,size,MATCH_PARENT,38,0);
-  SeekBar slider=new SeekBar(a);slider.setMax(15);slider.setProgress(draft.size-14);
-  slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-   public void onStartTrackingTouch(SeekBar s){}
-   public void onStopTrackingTouch(SeekBar s){}
-   public void onProgressChanged(SeekBar s,int n,boolean user){draft.size=n+14;size.setText("字号   "+draft.size);render(draft);}
-  });
-  a.add(content,slider,MATCH_PARENT,38,0);
-
-  button("＋ 添加字体（TTF / OTF，可多选）",()->pick(true));
+  String faceName=draft.face.isEmpty()?Style.FONT[draft.font]:FontPage.name(this,draft.face);
+  button("字体与字号   ·   "+Notes.cut(faceName,12)+"  "+draft.size+"   ›",()->new FontPage(a,draft).show());
   if(editIndex>=0)button("删除此样式",()->{
    if(active.size()==1&&styles.get(editIndex).enabled){a.toast("请至少保留一套启用样式");return;}
    new ViAlert(a).setMessage("删除这套样式？关联的封面下次显示时会从启用的样式中重新抽取，保留原摘录。").setNegativeButton("取消",null).setPositiveButton("删除",(d,i)->{
@@ -875,19 +894,22 @@ class Covers {
  }
  void receive(Intent data,boolean font){receive(data,font,false);}
  void receive(Intent data,boolean font,boolean icon){
-  Style target=draft;List<Uri> uris=new ArrayList<>();ClipData clip=data.getClipData();
+  FontPage library=a.fontPage;Style target=draft;List<Uri> uris=new ArrayList<>();ClipData clip=data.getClipData();
   if(clip!=null)for(int j=0;j<clip.getItemCount();j++)uris.add(clip.getItemAt(j).getUri());
   else if(data.getData()!=null)uris.add(data.getData());
   a.toast("正在导入…");
   a.io.execute(()->{
-   int count=0;String last="";
+   int count=0;String last="";Bitmap validated=null;
    for(Uri u:uris){
     File f=null;
     try{
      if(!"content".equals(u.getScheme()))continue;
      String name="素材";
      try(android.database.Cursor c=a.getContentResolver().query(u,new String[]{"_display_name"},null,null,null)){
-      if(c!=null&&c.moveToFirst())name=Notes.cut(c.getString(0).replace('/','-'),42);
+      if(c!=null&&c.moveToFirst()){
+       String raw=c.getString(0).replace('/','-');
+       name=Notes.cut(raw,42);
+      }
      }
      String key=(icon?"p_":font?"f_":"i_")+UUID.randomUUID()+"_"+name;
      f=file(key);
@@ -895,15 +917,34 @@ class Covers {
       byte[] buf=new byte[32768];int total=0,n;
       while((n=in.read(buf))!=-1){total+=n;if(total>32*1024*1024)throw new IOException();out.write(buf,0,n);}
      }
-     if(font){if(new Typeface.Builder(f).build()==null)throw new IOException();}
-     else{Bitmap test=icon?loadLocal(key,384):loadPicture(key);if(test==null)throw new IOException();test.recycle();}
+     if(font){
+      if(new Typeface.Builder(f).build()==null)throw new IOException();
+     }
+     else{
+      Bitmap test=icon?loadLocal(key,384):loadPicture(key);if(test==null)throw new IOException();
+      // Only the last valid import becomes the current preview. Reuse its
+      // already sampled pixels instead of decoding the same file twice.
+      if(validated!=null)validated.recycle();
+      validated=test;
+     }
      count++;last=key;
     }catch(Exception e){if(f!=null)f.delete();}
    }
-   String selected=last;int done=count;
+   String selected=last;int done=count;Bitmap ready=validated;
    a.runOnUiThread(()->{
-    if(a.screen!=7||draft!=target)return;
-    if(done>0){if(icon){draft.icon(selected);readPhotos();panel=0;}else if(font)draft.face=selected;else{draft.photo=selected;readPhotos();panel=2;}editor();}
+    if(font&&library!=null){
+     if(a.fontPage!=library)return;
+     if(done>0)library.importedFace(selected);
+    }else{
+     if(a.screen!=7||draft!=target||target==null)return;
+     if(done>0){
+      if(ready!=null)a.cache.put("art/"+selected,ready);
+      if(icon){draft.icon(selected);readPhotos();panel=0;}
+      else if(font)draft.face=selected;
+      else{draft.photo=selected;readPhotos();panel=2;}
+      editor();
+     }
+    }
     a.toast("已导入 "+done+" / "+uris.size()+" 项"+(done<uris.size()?"，请检查格式和大小":""));
    });
   });

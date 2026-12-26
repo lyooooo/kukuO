@@ -1,8 +1,11 @@
 <!doctype html><html lang="zh-CN"><head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; font-src 'self' file:; img-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; font-src 'self' file: https://font.invalid/selected; img-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'">
 <style>
+@font-face{font-family:KukuLocal;src:url('https://font.invalid/selected');font-display:swap}
+@font-face{font-family:KukuRound;src:url('vi/Regular.ttf')}
+@font-face{font-family:KukuRound;src:url('vi/Bold.ttf');font-weight:700}
 *{box-sizing:border-box}html,body{padding:0;margin:0}body{font:17px/1.76 sans-serif;overflow-wrap:anywhere;color:var(--ink);background:var(--paper)}
 p{margin:0 0 .9em}h1,h2,h3,h4{margin:.8em 0 .35em;line-height:1.4}h1{font-size:1.45em}h2{font-size:1.26em}h3{font-size:1.12em}
 table{border-collapse:collapse;min-width:100%;font-size:.92em}td,th{border:1px solid #8886;padding:.38em .7em;min-width:5em;max-width:24em;white-space:normal}th,tr:nth-child(even){background:var(--panel)}th{white-space:nowrap}

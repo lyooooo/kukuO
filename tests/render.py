@@ -77,6 +77,12 @@ with sync_playwright() as pw:
  assert p.locator('h1').all_text_contents()==['体重管理','另一节']
  print("segments",p.evaluate("exportBlocks()"))
  assert [row[3] for row in p.evaluate("exportBlocks()")[1]]==['体重管理','另一节','正文一','正文二']
+ exported=p.evaluate("exportBlocks()")[1]
+ assert len(exported[0])==4 and exported[1][4]==1
+ outline="## 早晨\n\n正文\n\n### 地点\n\n> ### 引用标题\n\n```md\n## 示例代码\n```\n\n###### 夜晚\n\n结束"
+ p.evaluate("args=>displayNote(...args)",[enc(outline),dict(paper='#fff',ink='#171717',panel='#eee',accent='#916b9f',font=16)])
+ assert [r[4] for r in p.evaluate("exportBlocks()")[1] if len(r)>4 and isinstance(r[4],int)]==[2,3,6]
+ print('PASS: exported heading levels exclude the inline title, nested quotes and sample code')
  def render_mobile(text,css=''):
   p.evaluate("args=>displayNote(...args)",[enc(text),dict(paper='#fff',ink='#171717',panel='#eee',accent='#916b9f',font=16,follow=True,css=enc(css))])
  vault_css='''h1{background:var(--accent) padding-box}h2{background:#ac88ba}
@@ -338,4 +344,11 @@ timeline
   assert hits==[False,False,True,False,False,False],hits
   q.close()
  print('PASS: blank hit, selection, text, table and link at 1x and 3x')
+ p.route('https://font.invalid/selected',lambda route:route.fulfill(body=Path('assets/vi/Nunito.ttf').read_bytes(),content_type='font/ttf',headers={'Access-Control-Allow-Origin':'*'}))
+ for face,expected in [('local','KukuLocal'),('round','KukuRound'),('2','monospace'),('','Round')]:
+  p.evaluate("args=>displayNote(...args)",[enc("Sample 字体测试 123 \n\n`abc`"),dict(paper='#fff',ink='#302644',panel='#f8f7fc',accent='#7c3aed',font=16,shell=True,face=face)])
+  assert p.eval_on_selector('main p','el=>getComputedStyle(el).fontFamily').startswith(expected)
+  assert 'monospace' in p.eval_on_selector('code','el=>getComputedStyle(el).fontFamily')
+  if face=='local':assert p.evaluate("document.fonts.check('16px KukuLocal')")
+ print('PASS: custom font stream, round, monospace, theme reset and code style')
  b.close()

@@ -41,6 +41,7 @@ final class ViAlert extends AlertDialog.Builder {
   }
   ListView list=d.getListView();
   if(list!=null){
+   list.setSelector(new RippleDrawable(ColorStateList.valueOf(0x207c3aed),null,a.bg(-1,14)));
    list.setDivider(null);
    list.setOnHierarchyChangeListener(new ViewGroup.OnHierarchyChangeListener(){
     public void onChildViewAdded(View parent,View child){styleRow(child);}
@@ -53,7 +54,7 @@ final class ViAlert extends AlertDialog.Builder {
  private void styleFields(View v){
   if(v instanceof EditText){
    EditText input=(EditText)v;
-   input.setTextColor(a.BLACK);input.setHintTextColor(a.GRAY);
+   input.setTypeface(a.regular);input.setTextColor(a.BLACK);input.setHintTextColor(a.GRAY);
    input.setBackgroundTintList(ColorStateList.valueOf(a.RED));
   }else if(v instanceof ViewGroup&&!(v instanceof ListView)){
    ViewGroup group=(ViewGroup)v;
@@ -63,7 +64,11 @@ final class ViAlert extends AlertDialog.Builder {
  private void styleRow(View v){
   if(!(v instanceof TextView))return;
   TextView t=(TextView)v;t.setTextSize(15);t.setTypeface(a.regular);t.setTextColor(a.BLACK);
-  if(v instanceof CheckedTextView)((CheckedTextView)v).setCheckMarkTintList(new ColorStateList(
-   new int[][]{{android.R.attr.state_checked},{}},new int[]{a.RED,a.GRAY}));
+  t.setMinHeight(a.dp(48));
+  if(v instanceof CheckedTextView){
+   int[][] states={{android.R.attr.state_checked},{}};
+   t.setTextColor(new ColorStateList(states,new int[]{a.RED,a.BLACK}));
+   ((CheckedTextView)v).setCheckMarkTintList(new ColorStateList(states,new int[]{a.RED,a.GRAY}));
+  }
  }
 }

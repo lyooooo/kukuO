@@ -9,7 +9,7 @@
 
 ## 构建和验收
 
-基础构建见 [README](../README.md)。指定 Android SDK 平台 android-35 和 Build Tools 35.0.0，其他版本的工具路径可用 BUILD_TOOLS 覆盖。build.sh 会把 LICENSE 放入 APK 的 assets/kukuO-LICENSE.txt。
+基础构建见 [README](../README.md)。指定 Android SDK 平台 android-35、Build Tools 35.0.0 和 NDK r27d（ANDROID_NDK_HOME）。构建时生成四种架构的只读时间模块。Linux 主机可运行 `bash tests/filebirth.sh` 验证 JNI 文件时间读取，其他版本的工具路径可用 BUILD_TOOLS 覆盖。build.sh 会把 LICENSE 放入 APK 的 assets/kukuO-LICENSE.txt。
 
 - 基础测试使用 Bash、Python 3 和 JDK。运行 bash test.sh 前可设置 ANDROID_JAR 指向 android.jar，JSON_JAR 指向 org.json:json:20250517，缺少二者会跳过 VaultTest。另运行 python3 tests/fts.py 检查 SQLite 全文检索。
 - Android 模拟测试需要预置离线依赖。在 Linux 上用 ROBO_JARS 指向包含 Robolectric 4.14.1、JUnit 4.13.2、依赖和 Android 14/15 instrumented JAR 的目录，设置 ANDROID_JAR 后执行 bash tests/robo.sh。仓库不附带这套测试环境。
@@ -24,3 +24,14 @@
 2. 长期签名密钥放在仓库外并离线备份。在可信终端设置 KEYSTORE 为绝对路径，通过受保护的环境变量传入 KS_PASS，可选 KEY_ALIAS、KEY_PASS。运行 bash build.sh。不要把密码写入命令历史或 CI 日志。
 3. 使用 apksigner verify --verbose --print-certs build/kukuO.apk 核对签名指纹，使用 aapt dump permissions build/kukuO.apk 检查权限。用 unzip -p build/kukuO.apk assets/kukuO-LICENSE.txt | cmp - LICENSE 确认授权文本一致。
 4. 将发布包复制为带版本名的 APK，生成 SHA-256。Git 标签、版本号和所用源码应一致。GitHub Release 附签名 APK、校验值、版本变化和升级注意事项。不要把应用包提交到源码分支。
+
+## 构建 71 的体积与提取性能检查
+
+- build.sh 使用 Build Tools 35.0.0 自带的 lib/d8.jar 运行 R8。shrink.pro 保留应用类和成员，关闭混淆与代码优化，只移除未引用的依赖代码。测试发布包时检查笔记 YAML 属性和分享二维码。
+- 用 JDK 17 或 21 在仓库根目录执行以下命令，复测标签、首图、封面节选的纯 Java 提取耗时。测试生成 1,000 篇模拟笔记，预热 5 次，取 9 次中位数。比较同一设备和 JDK 上的输出校验值与耗时，不包含文件访问、SQLite 和 UI。
+
+```bash
+out=$(mktemp -d)
+java com.sun.tools.javac.Main -encoding UTF-8 -d "$out" src/Notes.java tests/ScanBench.java
+java -Xms192m -Xmx192m -cp "$out" app.weizhuang.biji.ScanBench
+```
