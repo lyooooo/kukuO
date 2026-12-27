@@ -53,7 +53,8 @@ final class Glyph extends Drawable {
  public void setAlpha(int value){alpha=value;invalidateSelf();}
  public void setColorFilter(ColorFilter f){pen.setColorFilter(f);invalidateSelf();}
  public int getOpacity(){return PixelFormat.TRANSLUCENT;}
- public void draw(Canvas c){
+ public void draw(Canvas c){draw(c,tint);}
+ void draw(Canvas c,int foreground){
   boolean on=false;for(int s:getState())if(s==android.R.attr.state_selected)on=true;
   Rect r=getBounds();float scale=Math.min(r.width(),r.height())/24f;
   c.save();c.translate(r.exactCenterX()-scale*12,r.exactCenterY()-scale*12);c.scale(scale,scale);
@@ -62,7 +63,7 @@ final class Glyph extends Drawable {
   for(int i=0;i<layers.length;i++){
    if(check&&!on&&i>0)break;
    Layer l=layers[i];
-   drawLayer(c,pen,l,special?(night?l.dark:l.light):tint,alpha);
+   drawLayer(c,pen,l,special?(night?l.dark:l.light):foreground,alpha);
   }
   c.restore();
  }

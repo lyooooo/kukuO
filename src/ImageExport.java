@@ -25,6 +25,7 @@ final class ImageExport {
  // Synthetic file labels belong to the attribution. Authored headings stay in the text.
  boolean fileLabel(int i){return i==0&&headings.get(i)==0&&!title.isEmpty()&&title.equals(lines.get(i));}
  boolean separator(int i){CharSequence q=quotes.get(i);return q!=null&&q.length()==0;}
+ final android.util.SparseArray<String> codeBlocks=new android.util.SparseArray<>();
  final android.util.SparseArray<CharSequence> quotes=new android.util.SparseArray<>();
  static final class Item {
   final int depth;final String marker;final CharSequence text;
@@ -68,6 +69,7 @@ final class ImageExport {
  static long nextToken;
  final long ruleToken=++nextToken;
  boolean measuring;
+ int palette=-1,revision;
  void readRules(JSONArray data)throws JSONException{
   double scale=pageWidth/data.getDouble(0);
   JSONArray rules=data.getJSONArray(1);
@@ -80,16 +82,34 @@ final class ImageExport {
   }
  }
  void prepareRules(Dialog dialog){
-  if(page==null)return;
+  if(page==null||closed||dialog==null)return;
+  // Native-only cards never sample the WebView. Avoid a compositor wait
+  // on simple notes, including while switching the card palette.
+  int next=0;
+  if(!original){
+   if(webPanels==null){
+    webPanels=false;
+    for(int i=0;i<lines.size();i++)if(lines.get(i)==null&&quotes.get(i)==null&&codeBlocks.get(i)==null){
+     webPanels=true;break;
+    }
+   }
+   if(webPanels)next=night?2:1;
+   else if(palette==-1)return;
+  }
+  if(palette==next)return;
+  boolean wasCard=palette>0;
+  palette=next;
+  int ticket=++revision;
   measuring=true;
-  page.evaluateJavascript("prepareExportRules("+ruleToken+")",raw->{
-   if(!dialog.isShowing()||page!=a.reader)return;
+  String colors=next==0?"null":cardColors().web(a);
+  page.evaluateJavascript("prepareExportRules("+ruleToken+","+next+","+colors+")",raw->{
+   if(ticket!=revision||closed||!dialog.isShowing()||page!=a.reader)return;
    try{readRules(new JSONArray(raw));}
    catch(JSONException|RuntimeException error){dialog.dismiss();waitMessage();return;}
-   if(ruleBounds.isEmpty()){measuring=false;refresh(toEnd);return;}
+   if(palette==0&&ruleBounds.isEmpty()&&!wasCard){measuring=false;requestRender();return;}
    Runnable aligned=()->{
-    if(!measuring||!dialog.isShowing()||page!=a.reader)return;
-    measuring=false;refresh(toEnd);
+    if(ticket!=revision||closed||!measuring||!dialog.isShowing()||page!=a.reader)return;
+    measuring=false;requestRender();
    };
    // Some devices throttle compositing behind a fullscreen dialog. JS has already
    // forced layout, so a delayed software draw can still proceed in that case.
@@ -164,7 +184,7 @@ final class ImageExport {
 
  int first,last,seenFirst=-1,seenLast;
  boolean busy;
- ImageExport(Main host){a=host;x=a.ux;owner=a.root;}
+ ImageExport(Main host){a=host;x=a.ux;owner=a.root;night=a.dark;}
  void start(){
   WebView web=a.reader;
   if(web==null){plain();return;}
@@ -189,6 +209,7 @@ final class ImageExport {
        if(lines.size()>index&&r.length()>4){
         if(r.get(4) instanceof Number)headings.put(index,r.getInt(4));
         else if(r.optJSONArray(4)!=null)listBlock(index,r.getJSONArray(4));
+        else if(r.optJSONObject(4)!=null)codeBlocks.put(index,r.getJSONObject(4).getString("code"));
         else quoteBlock(index,r.getString(4));
        }
       }
@@ -245,9 +266,35 @@ final class ImageExport {
  }
  final ArrayList<String> lines=new ArrayList<>();
  String title="",date="",link="",caption="扫码阅读原文";
- boolean night=true,showTitle=true,showLogo=true,signed,original;
+ boolean night,showTitle=true,showLogo=true,signed,original;
  com.google.zxing.common.BitMatrix code;
- TextView dateButton,left,right,light,theme,author,heading,logo,qr,style,hint;
+ TextView dateButton,left,right,followTheme,light,theme,author,heading,logo,qr,style,hint;
+ // Persist intent, never the current system night bit. The old shareNight
+ // boolean did not distinguish a preference from the old editor default.
+ int cardMode;
+ Boolean webPanels;
+ final ReadingColors[] palettes=new ReadingColors[2];
+ ReadingColors cardColors(){
+  if(night==a.dark&&a.readerColors!=null)return a.readerColors;
+  int index=night?1:0;
+  if(palettes[index]==null){
+   Vault custom=a.store!=null&&a.preference()==0?a.store.vault:null;
+   palettes[index]=ReadingColors.resolve(night,custom);
+  }
+  return palettes[index];
+ }
+ void selectAppearance(int mode){
+  if(cardMode==mode)return;
+  cardMode=mode;
+  a.prefs.edit().putInt("shareAppearance",mode).apply();
+  boolean resolved=mode==0?a.dark:mode==2;
+  if(resolved==night){appearanceState();return;}
+  keepY=scroll.getScrollY();night=resolved;refresh(false);
+ }
+ void appearanceState(){
+  state(followTheme,cardMode==0);state(light,cardMode==1);state(theme,cardMode==2);
+  followTheme.setContentDescription("跟随主题，当前为"+(a.dark?"深色":"浅色"));
+ }
  ImageView image;
  ScrollView scroll;
  Range range;
@@ -256,7 +303,9 @@ final class ImageExport {
   if(labels.isEmpty()){a.toast("暂无可导出的正文");return;}
   caption=a.prefs.getString(a.key+"qrCaption",caption);
   showLogo=a.prefs.getBoolean("shareLogo",true);
-  night=a.prefs.getBoolean("shareNight",false);
+  cardMode=a.prefs.getInt("shareAppearance",0);
+  if(cardMode<0||cardMode>2)cardMode=0;
+  night=cardMode==0?a.dark:cardMode==2;
   Store.Row note=a.history.peekLast();
   if(note!=null)title=note.cardTitle();
   java.text.SimpleDateFormat fmt=new java.text.SimpleDateFormat("yyyy.MM.dd",java.util.Locale.ROOT);
@@ -284,7 +333,7 @@ final class ImageExport {
   }).setNegativeButton("取消",null).show();
  }
  TextView chip(LinearLayout bar,Runnable click){
-  TextView v=x.act("",13,a.BLACK,click);x.ell(v,1);
+  TextView v=x.act("",13,a.BLACK,click);x.ell(v,1);x.pad(v,5,0);a.fitLabel(v,13,16);
   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,a.dp(48),1);
   lp.setMargins(a.dp(3),a.dp(3),a.dp(3),a.dp(3));bar.addView(v,lp);return v;
  }
@@ -344,7 +393,7 @@ final class ImageExport {
   });
  }
  TextView control(LinearLayout bar,String name,Runnable action){
-  TextView t=x.act(name,13,a.BLACK,action);x.ell(t,1);t.setPadding(0,0,0,0);x.add(bar,t,0,44);return t;
+  TextView t=x.act(name,13,a.BLACK,action);x.ell(t,1);a.fitLabel(t,13,18);t.setPadding(0,0,0,0);x.add(bar,t,0,44);return t;
  }
  // Free excerpts stay in the editor. Original blocks, including captured panels, never change.
  final ArrayList<String> pieces=new ArrayList<>();
@@ -475,7 +524,7 @@ final class ImageExport {
  void panel(boolean design){
   styling=design&&!original;
   fonts=fonts&&styling;
-  selection.getLayoutParams().height=a.dp(original?138:174);
+  selection.getLayoutParams().height=a.dp(original?138:panelHeight());
   selection.setVisibility(styling?View.GONE:View.VISIBLE);
   appearance.setVisibility(styling&&!fonts?View.VISIBLE:View.GONE);
   fontPanel.setVisibility(fonts?View.VISIBLE:View.GONE);
@@ -525,8 +574,8 @@ final class ImageExport {
    TextView demo=a.txt("春 Aa",19,active?a.RED:a.BLACK,false);
    if(k.equals("book")){if(defaultBook==null)defaultBook=ShareCard.Book.load(a);demo.setTypeface(defaultBook);}
    else if(FontPage.imported(k))demo.setTypeface(book);else demo.setTypeface(FontPage.system(a,k));
-   x.add(tile,demo,MATCH_PARENT,29);
-   TextView name=a.txt(FontPage.name(a.covers,k),12,active?a.RED:a.GRAY,false);x.ell(name,1);x.pad(name,4,0);x.add(tile,name,MATCH_PARENT,22);
+   x.add(tile,a.fitLabel(demo,19),MATCH_PARENT,29);
+   TextView name=a.txt(FontPage.name(a.covers,k),12,active?a.RED:a.GRAY,false);x.ell(name,1);x.pad(name,4,0);x.add(tile,a.fitLabel(name,12),MATCH_PARENT,22);
    tile.setOnClickListener(v->selectFace(k));x.add(fontTiles,tile,94,58);a.spaceHorizontal(fontTiles,8);
   }
   ((HorizontalScrollView)fontTiles.getParent()).scrollTo(0,0);
@@ -541,8 +590,8 @@ final class ImageExport {
  }
  LinearLayout typography(){
   LinearLayout b=x.col(),bar=x.row(),scale=x.row();
-  sizeLabel=x.text("字号  "+shareSize,14,a.BLACK,true);x.add(bar,sizeLabel,0,32);
-  x.add(bar,x.act("重置",13,a.GRAY,()->{size(18,true);selectFace("book");}),64,32);x.put(b,bar);
+  sizeLabel=x.text("字号  "+shareSize,14,a.BLACK,true);x.add(bar,a.fitLabel(sizeLabel,14,18),0,32);
+  x.add(bar,a.fitLabel(x.act("重置",13,a.GRAY,()->{size(18,true);selectFace("book");}),13,16),64,32);x.put(b,bar);
   fontSize=a.slider();fontSize.setMax(20);fontSize.setProgress(shareSize-12);fontSize.setContentDescription("分享卡字号");
   fontSize.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
    boolean dragging;
@@ -551,34 +600,56 @@ final class ImageExport {
    public void onStopTrackingTouch(SeekBar s){dragging=false;size(s.getProgress()+12,true);}
   });
   x.add(scale,x.act("A",14,a.GRAY,()->size(shareSize-1,true)),44,40);x.add(scale,fontSize,0,40);
-  x.add(scale,x.act("A",21,a.BLACK,()->size(shareSize+1,true)),44,40);x.put(b,scale);
+  x.add(scale,a.fitLabel(x.act("A",21,a.BLACK,()->size(shareSize+1,true)),21),44,40);x.put(b,scale);
   HorizontalScrollView strip=new HorizontalScrollView(a);strip.setHorizontalScrollBarEnabled(false);
   fontTiles=x.row();strip.addView(fontTiles);tiles();x.add(b,strip,MATCH_PARENT,58);
-  x.add(b,x.act("全部字体  ›",14,a.RED,()->new FontPage(a,null).share(this)),MATCH_PARENT,42);
+  x.add(b,x.act("全部字体  ›",14,a.RED,()->new FontPage(a,null).share(this)),MATCH_PARENT,shortTab?39:42);
   return b;
  }
+ boolean shortTab;
+ int panelHeight(){return shortTab?169:174;}
  View tab(LinearLayout tabs,TextView label){
   LinearLayout cell=x.col();cell.setGravity(Gravity.CENTER);
-  x.add(cell,label,MATCH_PARENT,46);
+  x.pad(label,5,0);x.add(cell,a.fitLabel(label,15,20),MATCH_PARENT,shortTab?41:46);
   View line=new View(a);line.setBackground(a.bg(a.RED,2));x.add(cell,line,24,3);
-  x.add(tabs,cell,0,50);return line;
+  x.add(tabs,cell,0,shortTab?44:50);return line;
  }
  void choose(){
   boolean wide=a.getResources().getConfiguration().orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE;
-  LinearLayout b=x.col(),top=x.row();b.setBackgroundColor(a.WHITE);x.pad(b,16,wide?4:10);
-  x.add(top,x.act("取消",14,a.GRAY,()->{if(picking)picker(false);else x.dismiss();}),48,48);
+  shortTab=wide;
+  boolean compact=wide||a.getResources().getConfiguration().screenHeightDp<560;
+  LinearLayout b=x.col(),top=x.row();b.setBackgroundColor(a.WHITE);x.pad(b,16,wide?2:compact?4:10);
+  x.add(top,a.fitLabel(x.act("取消",14,a.GRAY,()->{if(picking)picker(false);else x.dismiss();}),14,18),48,48);
   LinearLayout center=x.row();center.setGravity(Gravity.CENTER);x.add(top,center,0,48);
-  LinearLayout body=wide?x.row():x.col();x.add(b,body,MATCH_PARENT,0);
+  LinearLayout preview=x.col(),controls=x.col();
+  FrameLayout editor=new FrameLayout(a);
+  ScrollView toolsScroll=new ScrollView(a);
+  // Size against the actual dialog, including split screen and system insets.
+  // Reserve space for the picture and pager; only the tools may scroll.
+  LinearLayout body=wide?x.row():new LinearLayout(a){
+   {setOrientation(VERTICAL);}
+   protected void onMeasure(int w,int h){
+    super.onMeasure(w,h);
+    if(expanded)return;
+    int footer=controls.getMeasuredHeight()-editor.getMeasuredHeight();
+    int space=editor.getMeasuredHeight()+preview.getMeasuredHeight();
+    int limit=Math.max(a.dp(96),space-a.dp(compact?137:148));
+    ViewGroup.LayoutParams lp=controls.getLayoutParams();
+    int height=standard.getMeasuredHeight()>limit?footer+limit:WRAP_CONTENT;
+    if(lp.height!=height){lp.height=height;super.onMeasure(w,h);}
+   }
+  };
+  x.add(b,body,MATCH_PARENT,0);
   LinearLayout canvas=wide?x.col():body;
   if(wide)x.add(body,canvas,0,MATCH_PARENT);
   x.put(canvas,top);
-  LinearLayout preview=x.col();preview.setGravity(Gravity.CENTER_HORIZONTAL);preview.setBackground(a.bg(a.dark?a.BG:0xfff4f2fa,18));
+  preview.setGravity(Gravity.CENTER_HORIZONTAL);preview.setBackground(a.bg(a.dark?a.BG:0xfff4f2fa,18));
   x.add(canvas,preview,MATCH_PARENT,0);
 
   LinearLayout modes=x.row();modes.setBackground(a.bg(a.dark?a.soft:0xffe7e3f2,24));x.pad(modes,3,3);
   card=x.act("卡片",13,a.RED,()->{picker(false);if(original){original=false;direct=resumeDirect&&first==priorFirst&&last==priorLast;refresh(false);}});
   style=x.act("原文",13,a.GRAY,()->{picker(false);if(!original){resumeDirect=direct;original=true;direct=false;refresh(false);}});
-  x.add(modes,card,0,40);x.add(modes,style,0,40);x.add(center,modes,a.getResources().getConfiguration().screenWidthDp<(wide?550:350)?118:146,44);
+  x.add(modes,a.fitLabel(card,13,18),0,40);x.add(modes,a.fitLabel(style,13,18),0,40);x.add(center,modes,a.getResources().getConfiguration().screenWidthDp<(wide?550:350)?118:146,44);
   scroll=new PageScroll();scroll.setFillViewport(true);scroll.setOnTouchListener(swipe);
   image=new ImageView(a);image.setAdjustViewBounds(true);image.setScaleType(ImageView.ScaleType.FIT_CENTER);
   scroll.setOnScrollChangeListener((v,l,t,ol,ot)->{if(image.getDrawable() instanceof StripPreview)image.invalidate();});
@@ -589,15 +660,15 @@ final class ImageExport {
   pageBack=x.icon("arrow",a.RED,"上一张",()->turnPage(-1));pageBack.setRotation(180);
   pageNext=x.icon("arrow",a.RED,"下一张",()->turnPage(1));
   hint=a.txt("",12,a.GRAY,false);hint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-  x.add(pager,pageBack,44,44);x.add(pager,hint,0,38);x.add(pager,pageNext,44,44);x.put(preview,pager);
+  x.add(pager,pageBack,44,44);x.add(pager,a.fitLabel(hint,12,16),0,38);x.add(pager,pageNext,44,44);x.put(preview,pager);
   pageBack.setVisibility(View.GONE);pageNext.setVisibility(View.GONE);
   standard=x.col();standard.setGravity(Gravity.CENTER_VERTICAL);
-  LinearLayout panel=standard,controls=x.col();
-  FrameLayout editor=new FrameLayout(a);
-  editor.addView(standard,MATCH_PARENT,WRAP_CONTENT);
+  LinearLayout panel=standard;
+  toolsScroll.addView(standard,MATCH_PARENT,WRAP_CONTENT);
+  editor.addView(toolsScroll,MATCH_PARENT,WRAP_CONTENT);
   chooser=new ScrollView(a);chooser.setFillViewport(true);chooser.setVisibility(View.GONE);
   LinearLayout content=x.col(),bar=x.row();
-  x.add(bar,x.text("选择标题层级",16,a.BLACK,true),0,44);
+  x.add(bar,a.fitLabel(x.text("选择标题层级",16,a.BLACK,true),16),0,44);
   x.add(bar,x.icon("close",a.GRAY,"收起层级选择",()->picker(false)),44,44);
   x.put(content,bar);grid=x.col();x.add(content,grid,MATCH_PARENT,0);
   chooser.addView(content,MATCH_PARENT,WRAP_CONTENT);
@@ -606,9 +677,8 @@ final class ImageExport {
   // must not be pushed up when the original/selection controls are shorter.
   if(wide){
    controls.setPadding(a.dp(12),0,0,0);
-   ScrollView sidebar=new ScrollView(a);sidebar.setFillViewport(true);sidebar.addView(editor);
-   x.add(controls,sidebar,MATCH_PARENT,0);
-  }else x.put(controls,editor);
+   x.add(controls,editor,MATCH_PARENT,0);
+  }else a.add(controls,editor,MATCH_PARENT,WRAP_CONTENT,1);
   x.add(body,controls,wide?0:MATCH_PARENT,wide?MATCH_PARENT:WRAP_CONTENT);
   expandIcon=x.icon("expand",a.RED,"放大预览",()->togglePreview(controls));
   collapseIcon=x.icon("collapse",a.RED,"收起预览",()->togglePreview(controls));
@@ -620,7 +690,7 @@ final class ImageExport {
   styleTab=x.act("样式",15,a.GRAY,()->{fonts=false;panel(true);});
   rangeLine=tab(tabs,selectTab);fontLine=tab(tabs,fontTab);styleLine=tab(tabs,styleTab);x.put(panel,tabs);
   selection=x.col();appearance=x.col();appearance.setGravity(Gravity.CENTER_VERTICAL);
-  int height=174;
+  int height=panelHeight();
   shareSize=Math.max(12,Math.min(32,a.prefs.getInt("shareSize",18)));
   fontPanel=typography();x.add(panel,fontPanel,MATCH_PARENT,height);
   modeRow=x.row();rangeTab=control(modeRow,"按段落",()->directMode(false));a.spaceHorizontal(modeRow,6);
@@ -630,7 +700,7 @@ final class ImageExport {
   limits=x.row();
   left=control(limits,"",()->select(true));right=control(limits,"",()->select(false));
   left.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);right.setGravity(Gravity.CENTER_VERTICAL|Gravity.END);
-  x.put(selection,limits);range=new Range();x.add(selection,range,MATCH_PARENT,42);
+  x.put(selection,limits);range=new Range();x.add(selection,range,MATCH_PARENT,shortTab?37:42);
   quick=x.row();
   control(quick,"全文",()->{first=0;last=labels.size()-1;refresh(false);}).setBackground(a.bg(a.BG,14));
   if(seenFirst>=0){a.spaceHorizontal(quick,10);control(quick,"当前画面",()->{first=seenFirst;last=seenLast;refresh(false);}).setBackground(a.bg(a.BG,14));}
@@ -644,17 +714,19 @@ final class ImageExport {
   x.put(steps,jump);x.put(selection,steps);
   LinearLayout tools=x.row(),details=x.row();
   LinearLayout colors=x.row();x.put(appearance,colors);
-  light=chip(colors,()->{night=false;a.prefs.edit().putBoolean("shareNight",false).apply();refresh(false);});
-  theme=chip(colors,()->{night=true;a.prefs.edit().putBoolean("shareNight",night).apply();refresh(false);});
+  followTheme=chip(colors,()->selectAppearance(0));followTheme.setText("跟随主题");
+  light=chip(colors,()->selectAppearance(1));light.setText("浅色");
+  theme=chip(colors,()->selectAppearance(2));theme.setText("深色");
   heading=chip(tools,()->{showTitle=!showTitle;refresh(false);});
   author=chip(tools,()->{signed=!signed;refresh(false);});
   x.put(appearance,tools);
   logo=chip(tools,()->{showLogo=!showLogo;a.prefs.edit().putBoolean("shareLogo",showLogo).apply();refresh(true);});
   dateButton=chip(details,this::pickDate);qr=chip(details,this::editLink);x.put(appearance,details);
   for(TextView v:new TextView[]{heading,author,logo,qr})x.inline(v,"check",16);
-  theme.setTextColor(a.RED);dateButton.setTextColor(a.RED);
-  x.inline(light,"theme",16);x.inline(theme,"theme",16);x.inline(dateButton,"clock",16);
-  x.line(controls);a.space(controls,wide?4:12);
+  x.inline(dateButton,"clock",16);
+  // Give the two four-character options more space than the short logo switch.
+  ((LinearLayout.LayoutParams)logo.getLayoutParams()).weight=.7f;
+  x.line(controls);a.space(controls,wide?2:compact?4:12);
   splitPanel=x.col();splitPanel.setVisibility(View.GONE);
   depthRow=x.row();depthRow.setBackground(a.bg(a.BG,16));x.pad(depthRow,3,3);
   single=x.act("单张长图",14,a.RED,()->selectSplit(-1));
@@ -664,14 +736,14 @@ final class ImageExport {
   depthRow.addOnLayoutChangeListener((v,l,t,r,bottom,ol,ot,or,ob)->{
    if(r-l!=or-ol&&r>l&&!closed&&plan!=null&&breaks.length>2)updateDepths();
   });
-  a.space(splitPanel,wide?4:10);x.put(controls,splitPanel);
+  a.space(splitPanel,wide?2:compact?4:10);x.put(controls,splitPanel);
   LinearLayout actions=x.row();
   if(Build.VERSION.SDK_INT>=29){
    saveAction=x.inline(x.act("保存图片",15,a.RED,()->finish(true)),"download",18);
-   saveAction.setBackground(a.bg(a.soft,18));a.add(actions,saveAction,0,48,2);a.spaceHorizontal(actions,12);
+   x.pad(saveAction,7,0);saveAction.setBackground(a.bg(a.soft,18));a.add(actions,a.fitLabel(saveAction,15,18),0,48,2);a.spaceHorizontal(actions,12);
   }
   shareAction=x.inline(x.button("分享",()->finish(false)),"share",18);
-  shareAction.setBackground(a.bg(a.RED,18));a.add(actions,shareAction,0,48,3);x.put(controls,actions);
+  shareAction.setBackground(a.bg(a.RED,18));a.add(actions,a.fitLabel(shareAction,15,18),0,48,3);x.put(controls,actions);
   Dialog d=x.dialog=new Dialog(a);d.requestWindowFeature(Window.FEATURE_NO_TITLE);
   d.setContentView(b);Window w=d.getWindow();w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
   w.setGravity(Gravity.BOTTOM);d.setOnDismissListener(ignored->{if(x.dialog==d)x.dialog=null;closed=true;plan=null;layouts.evictAll();image.removeCallbacks(render);image.setImageDrawable(null);previewImage=null;releaseScratch();restoreRules();});
@@ -680,7 +752,7 @@ final class ImageExport {
    if(event.getAction()==KeyEvent.ACTION_UP){if(expanded)collapseIcon.performClick();else picker(false);}
    return true;
   });
-  d.show();w.setLayout(MATCH_PARENT,MATCH_PARENT);prepareRules(d);refresh(false);
+  d.show();w.setLayout(MATCH_PARENT,MATCH_PARENT);refresh(false);
   String saved=a.prefs.getString("shareFace","book");
   if(!saved.equals("book"))selectFace(saved);
  }
@@ -699,6 +771,7 @@ final class ImageExport {
  int pageIndex,headingDepth;
  int[] breaks;
  void togglePreview(View panel){
+  if(picking)picker(false);
   expanded=!expanded;panel.setVisibility(expanded?View.GONE:View.VISIBLE);
   expandIcon.setVisibility(expanded?View.GONE:View.VISIBLE);
   collapseIcon.setVisibility(expanded?View.VISIBLE:View.GONE);
@@ -712,17 +785,9 @@ final class ImageExport {
   if(saveAction!=null)saveAction.setText(separate?"保存"+amount:"保存图片");
   shareAction.setText("分享"+amount);
   if(available)updateDepths();
-  if(saveAction!=null)fitLabel(saveAction,15);
-  fitLabel(shareAction,15);
   pageBack.setVisibility(separate?View.VISIBLE:View.GONE);
   pageNext.setVisibility(separate?View.VISIBLE:View.GONE);
   if(!separate)pageIndex=0;
- }
- // Scale only crowded labels. All targets remain at least 44dp tall.
- void fitLabel(TextView label,int size){
-  label.setMaxLines(1);label.setAutoSizeTextTypeUniformWithConfiguration(a.dp(10),
-   Math.max(11,Math.round(size*a.getResources().getDisplayMetrics().scaledDensity)),1,
-   android.util.TypedValue.COMPLEX_UNIT_PX);
  }
  void splitState(TextView button,boolean active){
   button.setSelected(active);
@@ -797,9 +862,9 @@ final class ImageExport {
    int inset=Math.max(0,spare/2);
    pick.setPadding(inset,0,inset,0);
    a.add(depthRow,pick,0,44,1.25f);
-   fitLabel(pick,14);
+   a.fitLabel(pick,14,18);
   }
-  fitLabel(single,14);
+  a.fitLabel(single,14,18);
   int columns=amount==4||(!original&&a.getResources().getConfiguration().fontScale>=1.55f)?2:3;
   columns=Math.min(amount,columns);
   int index=0;
@@ -810,7 +875,7 @@ final class ImageExport {
    TextView button=menu?levelCell(d):x.act(labels[i],14,a.GRAY,()->selectSplit(d));
    depthButtons[i]=button;button.setContentDescription(i==0?labels[i]:"按 "+i+" 级标题分图，共 "+count+" 张");
    splitState(button,selected==i);
-   if(!menu){x.add(depthRow,button,0,44);fitLabel(button,14);continue;}
+   if(!menu){x.add(depthRow,button,0,44);a.fitLabel(button,14,18);continue;}
    if(index%columns==0){
     if(index>0)a.space(grid,original?6:8);
     line=x.row();a.add(grid,line,MATCH_PARENT,original?44:54,1);
@@ -959,15 +1024,16 @@ final class ImageExport {
  }
  void refresh(boolean end){
   toEnd=end;rangeLabels();
+  prepareRules(x.dialog);
   card.setSelected(!original);style.setSelected(original);
   card.setBackground(original?null:a.bg(a.WHITE,21));style.setBackground(original?a.bg(a.WHITE,21):null);
   card.setTextColor(original?a.GRAY:a.RED);style.setTextColor(original?a.RED:a.GRAY);
-  light.setText("浅色");theme.setText("深色");heading.setText("原文标题");
+  heading.setText("原文标题");
   logo.setText("标志");logo.setContentDescription(showLogo?"隐藏分享标志":"显示分享标志");
   author.setText("头像署名");qr.setText("二维码");
   dateButton.setText(dateNames[dateMode]);
   panel(styling);
-  state(heading,showTitle);state(logo,showLogo);state(author,signed);state(qr,code!=null);state(dateButton,true);state(light,!night);state(theme,night);
+  state(heading,showTitle);state(logo,showLogo);state(author,signed);state(qr,code!=null);state(dateButton,true);appearanceState();
   requestRender();
  }
  void requestRender(){

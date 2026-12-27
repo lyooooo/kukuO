@@ -54,6 +54,85 @@ function calloutColors(main){
  }
  for(const [box,channels] of changes)box.style.setProperty('--tone-rgb',channels);
 }
+// Classify once, on the detached Mermaid 13 SVG. Only CSS paints change when
+// exporting, so switching palettes cannot move nodes or rerun layout.
+function diagramRoles(svg){
+ const series=['violet','mint','amber','rose','blue'];
+ const mark=(el,tone)=>{if(tone)el.dataset.tone=tone};
+ function semantic(el){
+  const text=el.textContent.trim();
+  if(/^(yes|true|ok|done|success|completed?|passed|是|通过|成功|执行|完成|已完成|确认)$/i.test(text))return 'mint';
+  if(/^(no|false|failed|failure|error|rejected|retry|否|失败|返回|拒绝|错误|驳回|重试)$/i.test(text))return 'rose';
+  if(/^(pending|waiting|queued|待处理|等待|判断|待办|待确认)$/i.test(text))return 'amber';
+ }
+ const type=svg.classList;
+ if(type.contains('mermaid-flowchart')||type.contains('mermaid-state')){
+  const labels=new Map(),targets=new Map(),nodes=new Map();
+  for(const label of svg.querySelectorAll('.edgeLabel')){
+   const tone=semantic(label);
+   if(tone){labels.set(label.dataset.id,tone);mark(label,tone)}
+  }
+  for(const link of svg.querySelectorAll('.flowchart-link,.transition')){
+   const tone=labels.get(link.dataset.id);
+   if(!tone)continue;
+   mark(link,tone);
+   const target=(link.dataset.ast||'').split('>')[1];
+   if(target)targets.set(target,targets.has(target)?null:tone);
+  }
+  for(const node of svg.querySelectorAll('g.node')){
+   const tone=semantic(node)||(node.querySelector('polygon[points]')?'amber':targets.get(node.dataset.id));
+   mark(node,tone);nodes.set(node.dataset.id,tone);
+  }
+  for(const link of svg.querySelectorAll('.transition')){
+   const [source,target]=(link.dataset.ast||'').slice(2).split('>');
+   if(nodes.get(source)==='rose'||nodes.get(target)==='rose')mark(link,'rose');
+   else if(nodes.get(target)==='mint')mark(link,'mint');
+  }
+ }else if(type.contains('mermaid-sequence')||type.contains('mermaid-class')){
+  const actors=new Map();
+  svg.querySelectorAll('g.participant,g.node').forEach((node,i)=>{
+   const tone=series[i%series.length];mark(node,tone);actors.set(node.dataset.id,tone);
+  });
+  for(const msg of svg.querySelectorAll('g.message'))mark(msg,actors.get((msg.dataset.ast||'').slice(2).split('>')[0]));
+ }else if(type.contains('mermaid-gantt')||type.contains('mermaid-mindmap')){
+  if(type.contains('mermaid-gantt'))spaceDateLabels(svg);
+  for(const item of svg.querySelectorAll('.task,.sectionTitle,.mindmap-node,.edge')){
+   const match=/\b(section-(?:edge-)?|task|sectionTitle)(\d+)\b/.exec(item.getAttribute('class'));
+   if(match)mark(item,series[(Number(match[2])+(match[1].startsWith('section-')?1:0))%series.length]);
+  }
+ }
+}
+// Keep the time scale and grid intact. Thin only colliding date labels,
+// reserving room for both endpoints. No live DOM measurements.
+function spaceDateLabels(svg){
+ const ticks=Array.from(svg.querySelectorAll('.tick text'));
+ if(ticks.length<2||ticks.some(el=>!el.hasAttribute('x')||el.children.length))return;
+ const ctx=document.createElement('canvas').getContext('2d');
+ if(!ctx)return;
+ ctx.font='15px sans-serif';
+ const label=t=>({el:t,x:Number(t.getAttribute('x')),half:ctx.measureText(t.textContent).width/2+6});
+ const first=label(ticks[0]),last=label(ticks[ticks.length-1]);
+ const width=svg.viewBox.baseVal.width;
+ if(!width||first.x+first.half>=last.x-last.half)return;
+ let right=first.x+first.half;
+ const limit=Math.min(last.x,width-last.half)-last.half;
+ if(last.x+last.half>width)last.el.setAttribute('x',width-last.half);
+ for(let i=1;i+1<ticks.length;i++){
+  const tick=label(ticks[i]);
+  if(tick.x-tick.half<right||tick.x+tick.half>limit)tick.el.setAttribute('display','none');
+  else right=tick.x+tick.half;
+ }
+ for(const tick of ticks)tick.setAttribute('font-size','15');
+}
+let chartStyle;
+function loadChartStyle(){
+ if(!chartStyle)chartStyle=new Promise(resolve=>{
+  const link=document.createElement('link');
+  link.rel='stylesheet';link.href='diagrams.css';
+  link.onload=link.onerror=resolve;document.head.appendChild(link);
+ });
+ return chartStyle;
+}
 // Mermaid 13 provides text wrapping, section bounds and stable IDs. Restyle only
 // the recognized TD structure, keeping the original SVG for other versions.
 function layoutTimeline(graph,dark){
@@ -84,7 +163,7 @@ function layoutTimeline(graph,dark){
  for(const label of graph.querySelectorAll('title,desc'))svg.appendChild(label.cloneNode(true));
  const hasSections=rows.some(r=>r.section);
  const shades=['#6998c9','#d6ae86','#76cf94','#b58ecd','#d97e89','#62b9b1'];
- const rule=dark?'#676971':'#dedede';
+ const rule='var(--mm-rule)';
  let y=0,group=-1;
  const label=(parent,lines,x,cy,weight,color)=>{
   const text=make('text',{x,'text-anchor':'middle','font-weight':weight,'font-size':21,fill:color},parent);
@@ -105,18 +184,18 @@ function layoutTimeline(graph,dark){
    lines.push(part);
   }
   const header=make('g',{class:'timeline-title'},svg);
-  label(header,lines,303,18+(lines.length-1)*14.5,700,dark?'#eee':'#171717');
+  label(header,lines,303,18+(lines.length-1)*14.5,700,'var(--mm-ink)');
   y=56+(lines.length-1)*29;
  }
- const axis=make('line',{x1:243,x2:243,y1:y,y2:y,stroke:dark?'#ddd':'#333','stroke-width':1.3},svg);
+ const axis=make('line',{x1:243,x2:243,y1:y,y2:y,stroke:'var(--mm-edge)','stroke-width':1.3},svg);
  const box=(item,x,top,width,height,base,faint)=>{
   const g=make('g',{class:'timeline-node','data-id':item.id},svg);
   make('rect',{x,y:top,width,height,rx:5,fill:base,'fill-opacity':faint?(dark ? .28 : .16):1},g);
-  label(g,item.lines,x+width/2,top+height/2,item.section?700:400,faint?(dark?'#f8f8f8':'#111'):'#fff');
+  label(g,item.lines,x+width/2,top+height/2,item.section?700:400,faint?'var(--mm-ink)':base==='#5c5c5c'?'#fff':'#231930');
  };
  for(const row of rows){
   if(row.section||!hasSections)group++;
-  const base=group<0?(dark?'#777':'#5c5c5c'):shades[group%shades.length];
+  const base=group<0?'#5c5c5c':shades[group%shades.length];
   if(row.section){
    const h=22+29*row.lines.length;
    box(row,8,y,590,h,base,false);y+=h+17;continue;
@@ -135,7 +214,7 @@ function layoutTimeline(graph,dark){
    next=center+h/2+11;
   }
   make('path',{d:path.join(' '),fill:'none',stroke:rule,'stroke-width':1.15},svg);
-  make('circle',{cx:243,cy:mid,r:5.2,fill:base,stroke:dark?'#222':'white','stroke-width':2},svg);
+  make('circle',{cx:243,cy:mid,r:5.2,fill:base,stroke:'var(--mm-bg)','stroke-width':2},svg);
   box(row,8,y,207,height,base,false);
   y=Math.max(y+height,next-11)+28;
  }
@@ -301,8 +380,10 @@ async function displayNote(base,theme){
  const charts=Array.from(main.querySelectorAll('pre>code.language-mermaid'));
  if(charts.length){
   try{
-   if(!window.mermaid)await lib('mermaid');
-   mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:'base',themeVariables:{darkMode:!!theme.dark,background:theme.paper,primaryColor:theme.panel,primaryTextColor:theme.ink,primaryBorderColor:theme.accent,lineColor:theme.ink,textColor:theme.ink,fontFamily:'sans-serif'},maxTextSize:32000,maxEdges:350,flowchart:{htmlLabels:false}});
+   await Promise.all([loadChartStyle(),window.mermaid||lib('mermaid')]);
+   mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:'base',themeVariables:{darkMode:!!theme.dark,background:theme.paper,primaryColor:theme.panel,primaryTextColor:theme.ink,primaryBorderColor:theme.accent,lineColor:theme.ink,textColor:theme.ink,fontFamily:'sans-serif'},maxTextSize:32000,maxEdges:350,flowchart:{htmlLabels:false},
+    gantt:{useWidth:620,leftPadding:124,rightPadding:46,barHeight:32,barGap:8,fontSize:16,sectionFontSize:15},
+    sequence:{width:119,actorMargin:32,diagramMarginX:12,diagramMarginY:12}});
    for(const [i,block] of charts.entries()){
     if(i>=12||block.textContent.length>32000)continue;
     try{
@@ -324,6 +405,7 @@ async function displayNote(base,theme){
       node.addEventListener('click',follow);
       node.addEventListener('keydown',e=>{if(e.key==='Enter')follow()});
      }
+     diagramRoles(graph);
      const vb=graph.viewBox.baseVal;
      if(vertical){
       try{layoutTimeline(graph,theme.dark)}catch(e){/* preserve native SVG */}
@@ -345,8 +427,17 @@ async function displayNote(base,theme){
 function attachmentReady(i,data){
  if(pendingPhotos){pendingPhotos.set(i,data);return;}
  for(const el of document.querySelectorAll('img[data-img="'+Number(i)+'"]')){
-  if(data)el.src='data:image/webp;base64,'+data;
-  else {el.alt="图片不可用 · "+el.alt;const link=el.closest(".photo-open");if(link){link.removeAttribute("href");link.classList.add("missing");}}
+  const link=el.closest('.photo-open');
+  if(data){
+   if(el.hasAttribute('data-original-alt')){
+    el.alt=el.dataset.originalAlt;delete el.dataset.originalAlt;
+    if(link){link.href='https://image.invalid/'+el.dataset.img;link.classList.remove('missing');link.setAttribute('aria-label','放大图片 '+el.alt);}
+   }
+   el.src='data:image/webp;base64,'+data;
+  }else if(!el.hasAttribute('src')&&!el.hasAttribute('data-original-alt')){
+   el.dataset.originalAlt=el.alt;el.alt='图片不可用 · '+el.alt;
+   if(link){link.removeAttribute('href');link.classList.add('missing');link.setAttribute('aria-label',el.alt);}
+  }
  }
 }
 
@@ -356,7 +447,7 @@ function exportList(list){
  if(list.querySelector('img,svg,canvas,table,pre,blockquote,.katex,.callout,details'))return null;
  const rows=[];
  function visit(group,depth){
-  let n=group.start||1;
+  let n=group.tagName==='OL'?group.start:1;
   for(const li of group.children){
    if(li.tagName!=='LI')continue;
    if(li.hasAttribute('value'))n=li.value;
@@ -413,6 +504,10 @@ function exportBlocks(){
    }else if(el.tagName==='BLOCKQUOTE'&&kind.trim()&&
       !el.querySelector('*:not(p,br,strong,b,em,i,a,del,s)')){
     rows[rows.length-1].push(el.innerHTML);
+   }else if(el.tagName==='PRE'&&el.firstElementChild?.tagName==='CODE'){
+    // A saved card cannot scroll sideways. Give the card unescaped source
+    // for native line wrapping. Original mode still uses the reader pixels.
+    rows[rows.length-1].push({code:el.textContent.replace(/\n$/,'')});
    }else if(el.tagName==='HR')rows[rows.length-1].push('');
    else if(el.tagName==='OL'||el.tagName==='UL'){
     const items=exportList(el);
@@ -435,12 +530,36 @@ function restoreExportRules(token){
  for(const [el,key,value,priority] of exportLayer.saved){
   if(value)el.style.setProperty(key,value,priority);else el.style.removeProperty(key);
  }
+ for(const [box,left] of exportLayer.scroll)box.scrollLeft=left;
+ document.documentElement.removeAttribute('data-share');
  exportLayer=null;
 }
-function prepareExportRules(token){
- if(exportLayer)restoreExportRules(exportLayer.token);
+const sharePaints=['paper','ink','panel','muted','accent','line','soft','quote'];
+function prepareExportRules(token,palette=0,colors=null){
+ const root=document.documentElement,paints=[];
+ const supplied=palette&&colors&&sharePaints.every(k=>/^#[0-9a-f]{6}$/i.test(colors[k]));
+ const reuse=supplied&&exportLayer?.token===token&&exportLayer.supplied;
+ if(exportLayer&&!reuse)restoreExportRules(exportLayer.token);
+ // Only change paint. Keep the same paragraph rectangles and folds as
+ // exportBlocks(), including when switching back to the original layout.
+ if(palette){
+  root.dataset.share=palette===2?'night':'light';
+  if(colors)for(const name of sharePaints){
+   if(!/^#[0-9a-f]{6}$/i.test(colors[name]))continue;
+   const key='--sc-'+name;
+   if(!reuse)paints.push([root,key,root.style.getPropertyValue(key),root.style.getPropertyPriority(key)]);
+   root.style.setProperty(key,colors[name]);
+  }
+ }
+ // Same live editor, same measured page. Keep the fitted charts, scroll
+ // positions and separator bounds, and refresh just the native paint values.
+ if(reuse){
+  const {width,rules,roles}=exportLayer;
+  for(let i=0;i<rules.length;i++)rules[i][4]=0xff000000|parseInt(colors[roles[i]].slice(1),16);
+  return [width,rules];
+ }
  const shell=document.getElementById('shell-theme').media==='all';
- const rules=[],changes=[];
+ const rules=[],changes=[],roles=[];
  function add(el,key,left,top,width,height,color){
   if(!(width>0&&height>0))return;
   const rgba=color.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)$/);
@@ -448,20 +567,39 @@ function prepareExportRules(token){
   const alpha=rgba[4]===undefined?255:Math.round(Number(rgba[4])*255);
   if(!alpha)return;
   rules.push([left+scrollX,top+scrollY,width,height,(alpha<<24)|(rgba[1]<<16)|(rgba[2]<<8)|Number(rgba[3])]);
+  roles.push(el.tagName==='HR'?'line':shell?'quote':'accent');
   changes.push([el,key,el.style.getPropertyValue(key),el.style.getPropertyPriority(key)]);
  }
  for(const el of document.querySelectorAll('main blockquote,main hr')){
   const r=el.getBoundingClientRect(),s=getComputedStyle(el);
   if(!r.height||!r.width||s.visibility==='hidden')continue;
   if(el.tagName==='BLOCKQUOTE'){
-   if(shell)add(el,'background-image',r.left,r.top,3,r.height,'rgb(197, 174, 255)');
+   if(shell)add(el,'background-image',r.left,r.top,3,r.height,palette===2?'rgb(191, 164, 255)':'rgb(197, 174, 255)');
    else if(s.borderLeftStyle==='solid')add(el,'border-left-color',r.left,r.top,parseFloat(s.borderLeftWidth),r.height,s.borderLeftColor);
   }else if(shell)add(el,'background-color',r.left,r.top,r.width,r.height,s.backgroundColor);
   else if(s.borderTopStyle==='solid')add(el,'border-top-color',r.left,r.top,r.width,parseFloat(s.borderTopWidth),s.borderTopColor);
  }
- exportLayer={token,saved:changes};
+ // Scale only the child, leaving the measured outer box and all following
+ // block coordinates unchanged. Restore any horizontal reader position.
+ const scroll=[],fits=[];
+ if(palette)for(const box of document.querySelectorAll('main .table-wrapper,main .diagram')){
+  const child=box.firstElementChild,w=box.clientWidth;
+  if(!child||!w||box.scrollWidth<=w)continue;
+  const width=child.getBoundingClientRect().width;
+  if(width>w)fits.push([box,child,(w-1)/width,box.scrollLeft]);
+ }
+ const width=root.getBoundingClientRect().width;
+ exportLayer={token,saved:changes,scroll,width,rules,roles,supplied};
  for(const [el,key] of changes)el.style.setProperty(key,key==='background-image'?'none':'transparent','important');
- return [document.documentElement.getBoundingClientRect().width,rules];
+ changes.push(...paints);
+ for(const [box,el,factor,left] of fits){
+  scroll.push([box,left]);box.scrollLeft=0;
+  for(const [key,value] of [['transform-origin','left center'],['transform','scale('+factor+')']]){
+   changes.push([el,key,el.style.getPropertyValue(key),el.style.getPropertyPriority(key)]);
+   el.style.setProperty(key,value,'important');
+  }
+ }
+ return [width,rules];
 }
 
 // Keep media anchored to the paragraph where it occurs. Never move an image
@@ -507,6 +645,6 @@ function inlinePhotos(main){
  }
  for(const img of main.querySelectorAll('img.attachment')){
   if(img.closest('a'))continue;
-  img.addEventListener('click',()=>location.href='https://image.invalid/'+img.dataset.img);
+  img.addEventListener('click',()=>{if(img.hasAttribute('src'))location.href='https://image.invalid/'+img.dataset.img});
  }
 }

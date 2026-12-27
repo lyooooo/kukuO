@@ -88,6 +88,18 @@ final class NoteInfo {
    ui.add(row,v,stacked?MATCH_PARENT:0,WRAP_CONTENT);ui.put(content,row);
   }
  }
+ static String searchFields(String raw){
+  String header=Notes.front(raw).trim();
+  if(header.isEmpty())return "";
+  List<Field> parsed=parse(header);
+  if(parsed.isEmpty())return header;
+  StringBuilder text=new StringBuilder();
+  for(Field f:parsed){
+   if(text.length()>0)text.append('\n');
+   text.append(f.key).append(": ").append(f.value.replace('\n',' '));
+  }
+  return text.toString();
+ }
  static class Field {
   final String key,value;
   Field(String key,String value){this.key=key;this.value=value;}

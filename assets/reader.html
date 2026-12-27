@@ -71,5 +71,30 @@ a.external-link{color:var(--link-external-color,var(--link-color,var(--accent)))
 #body .photo-dots button[hidden]{display:none}
 #body .photo-dots button:after{content:'';display:block;height:5px;width:5px;border-radius:4px;background:var(--ink);opacity:.2}
 #body .photo-dots button[aria-current=true]:after{background:var(--accent);opacity:1;width:13px}
-</style><link id="shell-theme" rel="stylesheet" media="not all" href="shell.css"><style id="vault-theme"></style></head>
+</style><link id="shell-theme" rel="stylesheet" media="not all" href="shell.css"><style id="vault-theme"></style>
+<style>
+/* ShareCard palette. These overrides affect paint only. Vault layout, media,
+   scroll offsets and the original theme class remain intact. */
+html[data-share=light]{--sc-paper:#ffffff;--sc-panel:#f8f7fc;--sc-ink:#302644;--sc-muted:#71687f;--sc-accent:#7c3aed;--sc-soft:#f1ebff;--sc-line:#e3dfee}
+html[data-share=night]{--sc-paper:#211b30;--sc-panel:#171323;--sc-ink:#f8f5ff;--sc-muted:#beb4d0;--sc-accent:#bfa4ff;--sc-soft:#382b55;--sc-line:#473c60}
+html[data-share],html[data-share] body,html[data-share] body div.workspace-leaf-content,html[data-share] .view-content,html[data-share] .markdown-reading-view,html[data-share] body #body{
+ background:var(--sc-paper)!important;color:var(--sc-ink)!important
+}
+html[data-share] body #body{
+ --ink:var(--sc-ink)!important;--paper:var(--sc-paper)!important;--panel:var(--sc-panel)!important;--accent:var(--sc-accent)!important;
+ --muted:var(--sc-muted)!important;--line:var(--sc-line)!important;--soft:var(--sc-soft)!important
+}
+html[data-share] body #body :is(p,h1,h2,h3,h4,h5,h6,strong,b,em,del,i,ul,ol,li,a,mark,table,tr,td,th,pre,code,blockquote,summary,details,.wide,.callout,.callout-content,.callout-title,.callout-title-inner,.katex,.katex-display,.tag){
+ background-color:transparent!important;color:inherit!important;border-color:var(--sc-line)!important;box-shadow:none!important;text-shadow:none!important
+}
+html[data-share] body #body :is(.callout,table,td,th,tr,pre,code,li,ul,ol,p,.wide,.callout-content,.callout-title){background-image:none!important}
+html[data-share] body #body :is(pre,code,th,tr:nth-child(even)){background-color:var(--sc-panel)!important}
+html[data-share] body #body :is(.callout,.tag,mark){background:var(--sc-soft)!important}
+html[data-share] body #body :is(a,.tag,.callout-title,code){color:var(--sc-accent)!important}
+html[data-share] body #body pre code{color:var(--sc-ink)!important}
+html[data-share] body #body .callout:not(.note-style){background:rgba(var(--tone-rgb,var(--default-tone)),.12)!important}
+html[data-share] body #body blockquote{border-left-color:var(--sc-accent)!important;color:var(--sc-muted)!important}
+html[data-share] body #body hr{border-top-color:var(--sc-line)!important}
+html[data-share] body #body .photo-counter{background:var(--sc-soft)!important;color:var(--sc-accent)!important}
+</style></head>
 <body><div class="workspace-leaf-content" data-type="markdown" data-mode="preview"><div class="view-content"><div class="markdown-reading-view"><main class="markdown-preview-view markdown-rendered" id="body"></main></div></div></div><script src="markdown-it.min.js"></script><script src="reader.js"></script></body></html>

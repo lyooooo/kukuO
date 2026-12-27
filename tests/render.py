@@ -351,4 +351,114 @@ timeline
   assert 'monospace' in p.eval_on_selector('code','el=>getComputedStyle(el).fontFamily')
   if face=='local':assert p.evaluate("document.fonts.check('16px KukuLocal')")
  print('PASS: custom font stream, round, monospace, theme reset and code style')
+ mixed="""# A
+
+> [!note] Callout
+> **Text** `inline`
+
+|One|Two|Three|Four|Five|Six|Seven|Eight|
+|---|---|---|---|---|---|---|---|
+|A|B|C|D|E|F|G|H|
+
+```html
+<p>Code & text</p>
+```
+"""
+ p.set_viewport_size(dict(width=320,height=640))
+ p.evaluate("args=>displayNote(...args)",[enc(mixed),dict(paper='#211b30',ink='#f8f5ff',panel='#171323',accent='#bfa4ff',font=16,dark=True,shell=True)])
+ p.evaluate('document.fonts.ready')
+ data=p.evaluate('exportBlocks()')
+ assert data[1][-1][4]==dict(code='<p>Code & text</p>')
+ assert p.eval_on_selector('.table-wrapper','x=>x.scrollWidth>x.clientWidth')
+ p.eval_on_selector('.table-wrapper','x=>x.scrollLeft=30')
+ for token,palette,bg in [(31,1,'rgb(255, 255, 255)'),(32,2,'rgb(33, 27, 48)'),(33,1,'rgb(255, 255, 255)')]:
+  p.evaluate('a=>prepareExportRules(...a)',[token,palette])
+  p.evaluate('restoreExportRules(30)')
+  assert color('body','backgroundColor')==bg
+  assert p.evaluate('exportBlocks()')==data
+  assert p.eval_on_selector('.table-wrapper','x=>x.scrollLeft===0&&x.firstElementChild.getBoundingClientRect().width<=x.clientWidth')
+  if palette==1:
+   assert color('code','backgroundColor')=='rgb(248, 247, 252)'
+   assert color('.callout','backgroundColor')=='rgb(241, 235, 255)'
+ p.evaluate('restoreExportRules(33)')
+ assert p.eval_on_selector('.table-wrapper','x=>x.scrollLeft===30')
+ assert color('body','backgroundColor')=='rgb(33, 27, 48)'
+ assert p.evaluate('exportBlocks()')==data
+ print('PASS: independent share palettes, wide tables, literal fenced code and reader restoration')
+ charts=[
+  'flowchart TD\n A[Start] --> B{Ready?}\n B -->|Yes| C[Work]\n B -->|No| D[Retry]',
+  'sequenceDiagram\n Alice->>Bob: Hello',
+  'classDiagram\n Vehicle <|-- Bicycle',
+  'stateDiagram-v2\n [*] --> Pending\n Pending --> Completed\n Pending --> Failed',
+  'gantt\n title Plan\n dateFormat YYYY-MM-DD\n section Phase\n Draft :2026-01-01, 7d\n Work :2026-01-08, 12d',
+  'pie\n "First" : 41\n "Second" : 59',
+  'mindmap\n  root((Book))\n    Story\n      Chapter\n    Appendix'
+ ]
+ note='> Quote\n\n---\n\n'+'\n\n'.join('```mermaid\n'+c+'\n```' for c in charts)
+ day=dict(paper='#ffffff',panel='#f8f7fc',accent='#7c3aed',muted='#71687f',ink='#302644',soft='#f1ebff',line='#e3dfee',quote='#c5aeff')
+ night=dict(paper='#211b30',panel='#171323',accent='#bfa4ff',muted='#beb4d0',ink='#f8f5ff',soft='#382b55',line='#473c60',quote='#bfa4ff')
+ p.evaluate("args=>displayNote(...args)",[enc(note),dict(night,dark=True,font=16,shell=True)])
+ assert p.locator('.diagram svg.mermaid').count()==7
+ assert p.locator('link[href="diagrams.css"]').count()==1
+ before=p.evaluate('exportBlocks()')
+ svg='main .diagram>svg'
+ def colors():
+  return p.eval_on_selector_all(svg,"els=>els.map(svg=>[...svg.querySelectorAll('rect,circle,path,polygon,text')].map(el=>getComputedStyle(el).fill))")
+ original=colors()
+ p.evaluate("""()=>{window.diagrams=[...document.querySelectorAll('main .diagram>svg')];
+  window.countRenders=0;window.oldRender=mermaid.render;
+  mermaid.render=()=>{countRenders++;throw Error('Unexpected second Mermaid layout')}}""")
+ for mode,paints in [(1,day),(2,night),(1,day)]:
+  w,rules=p.evaluate('args=>prepareExportRules(...args)',[44,mode,paints])
+  assert w>0 and len(rules)==2
+  for rule,slot in zip(rules,['quote','line']): assert (rule[4]&0xffffff)==int(paints[slot][1:],16)
+  assert p.evaluate('exportBlocks()')==before
+  assert p.eval_on_selector_all(svg,'els=>els.every((el,i)=>el===diagrams[i]&&getComputedStyle(el).filter==="none")')
+  values=colors()
+  if mode==1:
+   assert all(x!=y for x,y in zip(values,original))
+   assert color('.mermaid-flowchart [data-id="B"] polygon','fill')=='rgb(255, 241, 216)'
+   assert color('.mermaid-sequence .participant .actor','fill')=='rgb(241, 235, 255)'
+   assert color('.mermaid-state [data-id="Failed"] rect','fill')=='rgb(255, 232, 239)'
+   assert color('.mermaid-pie .pieCircle','fill')=='rgb(186, 161, 250)'
+  else:assert values==original
+  ticks=p.eval_on_selector_all('.mermaid-gantt .tick text','els=>els.filter(e=>getComputedStyle(e).display!=="none").map(e=>e.getBoundingClientRect())')
+  assert len(ticks)>=2 and all(a['right']<=b['left'] for a,b in zip(ticks,ticks[1:]))
+ assert p.evaluate('countRenders')==0
+ p.evaluate('()=>{restoreExportRules(44);mermaid.render=oldRender}')
+ assert colors()==original and p.evaluate('exportBlocks()')==before
+ assert p.evaluate("document.documentElement.style.getPropertyValue('--sc-ink')")==''
+ custom=dict(day,paper='#fff6dd',panel='#f6edce',ink='#381803',accent='#00765e',soft='#e6eede')
+ p.evaluate("args=>displayNote(...args)",[enc('```mermaid\n'+charts[0]+'\n```\n\n`code`'),dict(night,follow=True,dark=True,font=16)])
+ p.evaluate('args=>prepareExportRules(...args)',[45,1,custom])
+ assert color('body','backgroundColor')=='rgb(255, 246, 221)'
+ assert color('.mermaid-flowchart .node rect','stroke')=='rgb(0, 118, 94)'
+ assert color('main>p code','backgroundColor')=='rgb(246, 237, 206)'
+ p.evaluate('prepareExportRules(45,0)')
+ assert color('body','backgroundColor')=='rgb(33, 27, 48)'
+ p.evaluate('restoreExportRules(45)')
+ print('PASS: seven Mermaid palettes, no redraw, chart bounds, rules, custom accent and original restoration')
+ # Mixed inline elements should flow with the heading. A long tag must fit even on a narrow phone.
+ p.set_viewport_size(dict(width=320,height=568))
+ edge='## 春天的 **散步** 和 [[花园]]\n\n#生活/'+('MorningWalkAndCoffee'*4)+'\n\n> [!芙蓉蛋]- 体重记录\n> 每周记一次\n\n0. 出发\n1. 回家\n\n![[road.jpg]]'
+ for dark,palette in [(False,day),(True,night)]:
+  p.evaluate("args=>displayNote(...args)",[enc(edge),dict(palette,shell=True,font=20,dark=dark,names=opts['names'])])
+  assert p.evaluate('document.documentElement.scrollWidth<=innerWidth')
+  assert p.locator('h2').inner_text()=='春天的 散步 和 花园'
+  assert p.locator('h2').evaluate('el=>el.offsetHeight<=Math.ceil(parseFloat(getComputedStyle(el).lineHeight))')
+  assert p.evaluate('exportList(document.querySelector("ol")).map(row=>row[1])')==['0.','1.']
+  def indicator():
+   return p.locator('summary').evaluate("el=>getComputedStyle(el,'::after').transform")
+  collapsed=indicator()
+  p.locator('summary').click()
+  assert indicator()!=collapsed and p.locator('.callout-content').is_visible()
+  p.evaluate('()=>{attachmentReady(0,null);attachmentReady(0,null)}')
+  assert p.locator('.photo-open').get_attribute('href')==None
+  assert p.locator('.attachment').get_attribute('alt')=='图片不可用 · road.jpg'
+  p.evaluate('data=>attachmentReady(0,data)',base64.b64encode(Path("assets/cover/road.jpg").read_bytes()).decode())
+  p.evaluate('document.querySelector(".attachment").decode()')
+  assert p.locator('.photo-open:not(.missing)').get_attribute('href')=='https://image.invalid/0'
+  assert p.locator('.attachment').get_attribute('alt')=='road.jpg'
+  p.screenshot(path='/tmp/reader96-'+('night' if dark else 'day')+'.png')
+ print('PASS: narrow heading, tag wrapping, collapsible custom callout, zero list and image recovery')
  b.close()

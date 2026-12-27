@@ -124,7 +124,7 @@ final class FullText {
   String sql="SELECT i.*,substr(p.raw,max(1,instr(lower(p.raw),lower(?))-30),190) FROM body_fts JOIN body_part p ON p.id=body_fts.rowid JOIN item i ON i.id=p.note WHERE body_fts MATCH ? AND "+Store.VISIBLE+
    " AND NOT EXISTS(SELECT 1 FROM body_pending d WHERE d.note=i.id) AND NOT coalesce("+Store.QUICK.replace(" OR id IN"," OR i.id IN")+",0) GROUP BY i.id ORDER BY i.mtime "+(reverse?"ASC":"DESC")+",i.id LIMIT "+limit+" OFFSET "+offset;
   List<Store.Row> out=new ArrayList<>();
-  try(Cursor c=db.rawQuery(sql,new String[]{q,"\""+term+"\"",q,q,q,q.toLowerCase(Locale.ROOT)},stop)){
+  try(Cursor c=db.rawQuery(sql,new String[]{q,"\""+term+"\"",q,q,q,q.toLowerCase(Locale.ROOT),q},stop)){
    while(c.moveToNext()){
     Store.Row r=new Store.Row(c);r.summary=c.getString(c.getColumnCount()-1);out.add(r);
    }

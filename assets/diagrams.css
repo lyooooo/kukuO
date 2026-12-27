@@ -1,0 +1,89 @@
+/* Loaded only for notes with Mermaid. The Android reader and the export
+   surface resolve light/dark separately. No device media query or SVG filter. */
+html:not([data-share]) body.theme-light .diagram,html[data-share=light] .diagram{
+ --mm-bg:#ffffff; --mm-ink:#302644; --mm-muted:#71687f; --mm-accent:#7c3aed;
+ --mm-paper:#f8f7fc; --mm-rule:#eae6f2; --mm-edge:#817696;
+ --mm-violet:#f1ebff; --mm-violetLine:#986fec; --mm-violetText:#5725b1; --mm-violetSeries:#baa1fa;
+ --mm-mint:#ddf6ef; --mm-mintLine:#319b87; --mm-mintText:#126857; --mm-mintSeries:#88dbc3;
+ --mm-amber:#fff1d8; --mm-amberLine:#c08730; --mm-amberText:#884d0a; --mm-amberSeries:#ffce81;
+ --mm-rose:#ffe8ef; --mm-roseLine:#dd688f; --mm-roseText:#9d3156; --mm-roseSeries:#fda7c4;
+ --mm-blue:#e8f0ff; --mm-blueLine:#789dea; --mm-blueText:#3059a0; --mm-blueSeries:#98b9fc;
+}
+html:not([data-share]) body.theme-dark .diagram,html[data-share=night] .diagram{
+ --mm-bg:#211b30; --mm-ink:#f8f5ff; --mm-muted:#beb4d0; --mm-accent:#bfa4ff;
+ --mm-paper:#2d263e; --mm-rule:#413852; --mm-edge:#a79abe;
+ --mm-violet:#3c2b5d; --mm-violetLine:#9975dc; --mm-violetText:#d9c5ff; --mm-violetSeries:#af8df6;
+ --mm-mint:#183f41; --mm-mintLine:#4eae9a; --mm-mintText:#9becd8; --mm-mintSeries:#6fceb8;
+ --mm-amber:#493328; --mm-amberLine:#d49b58; --mm-amberText:#ffda9b; --mm-amberSeries:#f8ba71;
+ --mm-rose:#4b283f; --mm-roseLine:#d47399; --mm-roseText:#ffb7ce; --mm-roseSeries:#f28fb4;
+ --mm-blue:#243858; --mm-blueLine:#769dea; --mm-blueText:#b6d2ff; --mm-blueSeries:#89b0fe;
+}
+/* Obsidian supplies the surface and primary hue. The other semantic
+   series keep their own paired text/fill contrast. */
+body.follow #body .diagram{
+ --mm-bg:var(--paper);--mm-ink:var(--ink);--mm-accent:var(--accent);--mm-paper:var(--panel);
+ --mm-violet:var(--soft,var(--panel));--mm-violetLine:var(--accent);--mm-violetText:var(--ink)
+}
+.diagram>svg,.diagram [data-tone=violet]{
+ --tone-fill:var(--mm-violet); --tone-stroke:var(--mm-violetLine); --tone-text:var(--mm-violetText); --tone-series:var(--mm-violetSeries);
+}
+.diagram [data-tone=mint]{
+ --tone-fill:var(--mm-mint); --tone-stroke:var(--mm-mintLine); --tone-text:var(--mm-mintText); --tone-series:var(--mm-mintSeries);
+}
+.diagram [data-tone=amber]{
+ --tone-fill:var(--mm-amber); --tone-stroke:var(--mm-amberLine); --tone-text:var(--mm-amberText); --tone-series:var(--mm-amberSeries);
+}
+.diagram [data-tone=rose]{
+ --tone-fill:var(--mm-rose); --tone-stroke:var(--mm-roseLine); --tone-text:var(--mm-roseText); --tone-series:var(--mm-roseSeries);
+}
+.diagram [data-tone=blue]{
+ --tone-fill:var(--mm-blue); --tone-stroke:var(--mm-blueLine); --tone-text:var(--mm-blueText); --tone-series:var(--mm-blueSeries);
+}
+.diagram>svg{
+ --mermaid-background:var(--mm-bg);--mermaid-textColor:var(--mm-ink);--mermaid-titleColor:var(--mm-ink);
+ --mermaid-primaryColor:var(--mm-violet);--mermaid-primaryBorderColor:var(--mm-violetLine);
+ --mermaid-primaryTextColor:var(--mm-violetText);--mermaid-nodeTextColor:var(--mm-violetText);
+ --mermaid-secondaryColor:var(--mm-mint);--mermaid-tertiaryColor:var(--mm-amber);
+ --mermaid-lineColor:var(--mm-edge);--mermaid-edgeLabelBackground:var(--mm-bg);
+ --mermaid-flowchartEdgeLabelColor:var(--mm-ink);--mermaid-clusterBkg:var(--mm-paper);
+ --mermaid-clusterBorder:var(--mm-rule);--mermaid-signalColor:var(--mm-edge);
+ --mermaid-gridColor:var(--mm-rule);--mermaid-sectionBkgColor:var(--mm-paper);
+ --mermaid-altSectionBkgColor:var(--mm-bg);
+ --mermaid-pie1:var(--mm-violetSeries);--mermaid-pie2:var(--mm-mintSeries);
+ --mermaid-pie3:var(--mm-amberSeries);--mermaid-pie4:var(--mm-roseSeries);
+ --mermaid-pie5:var(--mm-blueSeries);--mermaid-pie6:#eca389;--mermaid-pie7:#cec477;
+ --mermaid-pie8:#95d2ee;--mermaid-pie9:#eaa1e8;--mermaid-pie10:#94cc83;
+ --mermaid-pie11:#c6b2ab;--mermaid-pie12:#c3bdeb;
+ --mermaid-pieStrokeColor:var(--mm-bg);--mermaid-pieOuterStrokeColor:var(--mm-bg);
+ --mermaid-pieSectionTextColor:#302644;
+ color:var(--mm-ink)
+}
+/* Rebind Mermaid 13's local aliases at the painted group. Explicit
+   author fills on the underlying shapes remain in place. */
+.diagram .node,.diagram .participant{
+ --_mb:var(--tone-fill);--_sbg:var(--tone-fill);--_nb:var(--tone-stroke);
+ --_ab:var(--tone-fill);--_ar:var(--tone-stroke);--_at:var(--tone-text);
+ --_nt:var(--tone-text);--_stx:var(--tone-text);--_ct:var(--tone-text);
+ fill:var(--tone-text)
+}
+.diagram .node>rect:not([rx]),.diagram .participant rect.actor{rx:9px;ry:9px}
+.diagram .node .member{fill:var(--mm-ink)}
+.diagram .actor-line{stroke:var(--mm-edge);stroke-dasharray:4 5}
+.diagram .message{--_sc:var(--tone-stroke)}
+.diagram .edgeLabel[data-tone]{--_fel:var(--tone-text)}
+.diagram .edgeLabel rect{stroke:none;fill:var(--mm-bg)}
+.diagram .edgePaths [data-tone]{stroke:var(--tone-stroke);--_ah:var(--tone-stroke)}
+.diagram .state-start{fill:var(--mm-accent);stroke:var(--mm-accent)}
+.diagram .state-end{fill:var(--mm-bg);stroke:var(--mm-mintLine)}
+.diagram .end-state-inner{fill:var(--mm-mintLine);stroke:var(--mm-mintLine)}
+.diagram .mermaid-pie .pieCircle{opacity:1}
+.diagram .mermaid-pie .slice{font-weight:600}
+.diagram .mermaid-gantt rect.task{fill:var(--tone-series);stroke:var(--tone-stroke);rx:5px;ry:5px}
+.diagram .mermaid-gantt .taskText{fill:#302644}
+.diagram .mermaid-gantt .sectionTitle{fill:var(--tone-text)}
+.diagram .mermaid-gantt .tick text{fill:var(--mm-muted)}
+.diagram .mermaid-mindmap .edge{stroke:var(--tone-stroke);stroke-width:2px;stroke-linecap:round}
+.diagram .mermaid-mindmap .edge-depth-1{stroke-width:3px}
+.diagram .mindmap-node .node-bkg{fill:var(--tone-fill);stroke:var(--tone-stroke);stroke-width:1.25px;stroke-linejoin:round}
+.diagram .mindmap-node line{stroke:var(--tone-stroke);stroke-width:1.25px}
+.diagram .mindmap-node-label{fill:var(--tone-text)}

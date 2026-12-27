@@ -24,6 +24,7 @@ public class Main extends Activity {
  YearPages activeReview;
  int RED=0xff7c3aed,BLACK=0xff302644,GRAY=0xff71687f,WHITE=-1,BG=0xfff8f7fc;
  int readerInk,readerPaper,readerAccent,readerPanel,soft;
+ ReadingColors readerColors;
  Typeface regular,medium,strong,latin;
  Typeface face(String file){
   return Typeface.createFromAsset(getAssets(),"vi/"+file+".ttf");
@@ -119,6 +120,7 @@ public class Main extends Activity {
    badge.topMargin=dp(4);badge.rightMargin=dp(7);card.addView(mark,badge);
   }
   v.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0,0x990c0e18}));v.setMaxLines(3);v.setEllipsize(TextUtils.TruncateAt.END);v.setGravity(Gravity.BOTTOM|Gravity.START);
+  if(v.getTextSize()>dp(20))v.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,dp(20));
   v.setPadding(dp(13),dp(10),dp(13),dp(14));card.addView(v);return card;
  }
  int hotDays=7;
@@ -149,14 +151,14 @@ public class Main extends Activity {
    LinearLayout header=box(false);
    TextView heading=txt("热门话题榜",16,BLACK,true);
    heading.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);ux.ell(heading,1);
-   add(header,heading,0,44,1);
+   heading.setPadding(0,0,dp(6),0);add(header,fitLabel(heading,16),0,44,1);
    for(int i=0;i<periods.length;i++){
     int days=periods[i];
     tabs[i]=action(days==0?"总榜":days+"天",13,GRAY,()->{
      if(days==hotDays)return;
      hotDays=days;hotExpanded=false;load(false);
     });
-    add(header,tabs[i],48,38,0);
+    tabs[i].setPadding(dp(4),0,dp(4),0);add(header,fitLabel(tabs[i],13,16),48,38,0);
    }
    ux.put(boxView,header);
    ux.put(boxView,items);
@@ -211,13 +213,15 @@ public class Main extends Activity {
    for(int i=0;i<Math.min(hotExpanded?10:3,data.size());i++){
     Store.Hot t=data.get(i);LinearLayout row=box(false);row.setGravity(Gravity.CENTER_VERTICAL);
     TextView rank=txt(""+(i+1),14,i<3?RED:GRAY,true);
-    if(i<3)rank.setBackground(bg(soft,9));add(row,rank,26,26,0);spaceHorizontal(row,10);
+    if(i<3)rank.setBackground(bg(soft,9));add(row,fitLabel(rank,14),26,26,0);spaceHorizontal(row,10);
     TextView name=txt(t.folder?ux.folderName(t.tag):t.tag,15,BLACK,true);
     ux.inline(name,t.folder?"folder":"hash",18);
     name.setContentDescription((t.folder?"文件夹 ":"标签 ")+name.getText());
     name.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);ux.ell(name,1);
     add(row,name,0,46,1);spaceHorizontal(row,8);
-    add(row,txt(hotLabel(t.count,hotDays),13,GRAY,false),WRAP_CONTENT,46,0);
+    TextView amount=txt(hotLabel(t.count,hotDays),13,GRAY,false);
+    amount.setMaxWidth(dp(Math.max(100,(getResources().getConfiguration().screenWidthDp-100)/2)));
+    add(row,fitLabel(amount,13,16),WRAP_CONTENT,46,0);
     row.setOnClickListener(v->topicFeed(t));
     row.setForeground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x207c3aed),null,bg(-1,12)));
     ux.put(items,row);
@@ -236,11 +240,11 @@ public class Main extends Activity {
   ListView list=new ListView(this);list.setDivider(null);
   LinearLayout section=box(true);section.setPadding(dp(16),dp(14),dp(16),0);
   HotBoard board=new HotBoard(b,s);ux.put(section,board.boxView);
-  TextView title=txt("精选话题",17,BLACK,true);title.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);add(section,title,MATCH_PARENT,36,0);
+  TextView title=txt("精选话题",17,BLACK,true);title.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);title.setMinHeight(dp(36));add(section,title,MATCH_PARENT,WRAP_CONTENT,0);
   HorizontalScrollView strip=new HorizontalScrollView(this);strip.setHorizontalScrollBarEnabled(false);
   LinearLayout cards=box(false);strip.addView(cards);add(section,strip,MATCH_PARENT,126,0);
   LinearLayout line=box(false);TextView count=txt("读取话题中…",16,BLACK,true);count.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
-  add(line,count,0,50,1);TextView sort=ux.inline(action(topicAlpha?"按名称":"按篇数",14,GRAY,()->{}),"sort",17);add(line,sort,70,50,0);
+  add(line,fitLabel(count,16),0,50,1);TextView sort=ux.inline(action(topicAlpha?"按名称":"按篇数",14,GRAY,()->{}),"sort",17);sort.setMinWidth(dp(70));add(line,sort,WRAP_CONTENT,50,0);
   add(section,line,MATCH_PARENT,52,0);list.addHeaderView(section,null,false);
   title.setVisibility(View.GONE);strip.setVisibility(View.GONE);
   class Topics extends BaseAdapter {
@@ -296,8 +300,9 @@ public class Main extends Activity {
      l=box(false);l.setPadding(dp(16),dp(6),dp(16),dp(6));add(l,new FrameLayout(Main.this),48,48,0);spaceHorizontal(l,12);
      LinearLayout info=box(true);TextView label=txt("",16,BLACK,true),sub=txt("",13,GRAY,false);
      label.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);label.setSingleLine();label.setEllipsize(TextUtils.TruncateAt.END);sub.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
-     add(info,label,MATCH_PARENT,28,0);add(info,sub,MATCH_PARENT,23,0);
-     add(l,info,0,56,1);add(l,ux.icon("arrow",GRAY,null,null),24,50,0);
+     label.setMinHeight(dp(28));sub.setMinHeight(dp(23));info.setMinimumHeight(dp(56));
+     add(info,label,MATCH_PARENT,WRAP_CONTENT,0);add(info,sub,MATCH_PARENT,WRAP_CONTENT,0);
+     add(l,info,0,WRAP_CONTENT,1);add(l,ux.icon("arrow",GRAY,null,null),24,50,0);
     }
     FrameLayout badge=(FrameLayout)l.getChildAt(0);badge.removeAllViews();badge.setBackground(bg(colors[Math.floorMod(t.tag.hashCode(),colors.length)],13));badge.setClipToOutline(true);
     badge.addView(ux.tintIcon(t.folder?"folder":"hash"));if(t.cover!=null)badge.addView(topicImage(t));
@@ -356,11 +361,21 @@ public class Main extends Activity {
    CharSequence label=TextUtils.ellipsize(getText(),paint,available,TextUtils.TruncateAt.END);
    float left=Math.max(0,(available-paint.measureText(label,0,label.length()))/2);
    canvas.save();canvas.translate(left,(getHeight()-icon)/2f);
-   symbol.setState(getDrawableState());symbol.draw(canvas);canvas.restore();
+   symbol.setState(getDrawableState());symbol.draw(canvas,getCurrentTextColor());canvas.restore();
    float baseline=(getHeight()-paint.ascent()-paint.descent())/2;
    canvas.drawText(label,0,label.length(),left+icon+gap,baseline,paint);
    canvas.restore();
   }
+ }
+ // Fit a single line inside a bounded control. Body text always keeps the user's scale.
+ TextView fitLabel(TextView label,int sp){return fitLabel(label,sp,0);}
+ TextView fitLabel(TextView label,int sp,int capDp){
+  int min=dp(11),max=Math.round(android.util.TypedValue.applyDimension(
+   android.util.TypedValue.COMPLEX_UNIT_SP,sp,getResources().getDisplayMetrics()));
+  if(capDp>0)max=Math.min(max,dp(capDp));
+  label.setMaxLines(1);label.setHorizontallyScrolling(false);
+  if(max>min)label.setAutoSizeTextTypeUniformWithConfiguration(min,max,1,android.util.TypedValue.COMPLEX_UNIT_PX);
+  return label;
  }
  TextView txt(String s,int size,int color,boolean bold){
   return formatLabel(new TextView(this),s,size,color,bold);
@@ -629,7 +644,7 @@ public class Main extends Activity {
  }
  void checkFollows(Store s){
   io.execute(()->{
-   if(!s.dotsEnabled()||!s.hasSources())return;
+   if((!s.dotsEnabled()||!s.hasSources())&&!s.pendingProperties())return;
    runOnUiThread(()->{
     if(store!=s||!active||scanning)return;
     host.removeCallbacks(refresh);
@@ -667,10 +682,12 @@ public class Main extends Activity {
   if(screen==1&&wall!=null&&wall.rows.isEmpty())status.setText("正在整理笔记…");
   index.execute(()->{
    boolean ok=true;
-   try{s.scan(deep,()->runOnUiThread(()->{if(store==s&&screen==1&&wall!=null&&wall.rows.isEmpty())wall.reload(wall.requestedSeed);}));}
+   boolean upgrading=false;
+   try{upgrading=s.pendingProperties();s.scan(deep,()->runOnUiThread(()->{if(store==s&&screen==1&&wall!=null&&wall.rows.isEmpty())wall.reload(wall.requestedSeed);}));}
    catch(Exception e){ok=false;}
    boolean done=ok;
    Vault next=s.vault;
+   boolean propertiesUpdated=upgrading;
    boolean changed=deep||beforeNotes!=s.notesRevision||beforeImages!=s.imageRevision;
    boolean bookmarks=oldVault==null||next==null||!next.files.equals(oldVault.files)||!next.folders.equals(oldVault.folders)||oldVault.missing!=next.missing;
    runOnUiThread(()->{
@@ -705,7 +722,7 @@ public class Main extends Activity {
     }else if(screen==Experience.RELINK)ux.recovery.load(false);
     else if(screen==8)exclusions.reload();
     else if(screen==3){palette();prefsPage();}
-    else if(changed){
+    else if(changed||propertiesUpdated&&screen==Experience.SEARCH){
      if(screen==Experience.ME){ux.profileY=ux.profileScroll.getScrollY();ux.profile(ux.tab,false);}
      else if(screen==Experience.SEARCH)ux.loadResults();
      else if(screen==5&&refreshTopics!=null)refreshTopics.run();
@@ -815,18 +832,14 @@ public class Main extends Activity {
  void palette(){
   Vault v=store==null?null:store.vault;
   int choice=v==null?3:preference();
-  boolean system=(getResources().getConfiguration().uiMode&48)==32;
-  dark=choice==2||(choice==3||choice==SHELL_THEME)&&system||choice==0&&("obsidian".equals(v.theme)||"dark".equals(v.theme)||system&&!"moonstone".equals(v.theme)&&!"light".equals(v.theme));
-  WHITE=dark?0xff211b30:-1;BG=dark?0xff171323:0xfff8f7fc;
-  BLACK=dark?0xfff8f5ff:0xff302644;GRAY=dark?0xffbeb4d0:0xff71687f;
-  RED=dark?0xffbfa4ff:0xff7c3aed;soft=dark?0xff382b55:0xfff1ebff;
-  readerPaper=WHITE;readerPanel=BG;readerInk=BLACK;readerAccent=RED;readingSize=16;
-  if(choice==0){
-   readerPaper=v.color("background-primary",dark,WHITE);readerPanel=v.color("background-secondary",dark,BG);
-   readerInk=v.color("text-normal",dark,BLACK);readerAccent=v.color("interactive-accent",dark,RED);readingSize=v.font;
-   float l=Color.luminance(readerPaper),t=Color.luminance(readerInk);
-   if((Math.max(l,t)+.05f)/(Math.min(l,t)+.05f)<3)readerInk=l>.18f?Color.BLACK:Color.WHITE;
-  }
+  int mode=getResources().getConfiguration().uiMode&android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+  dark=ReadingColors.isDark(choice,v==null?null:v.theme,mode==android.content.res.Configuration.UI_MODE_NIGHT_YES);
+  ReadingColors ui=ReadingColors.builtIn(dark);
+  WHITE=ui.paper;BG=ui.panel;BLACK=ui.ink;GRAY=ui.muted;RED=ui.accent;soft=ui.soft;
+  readerColors=ReadingColors.resolve(dark,choice==0?v:null);
+  readerPaper=readerColors.paper;readerPanel=readerColors.panel;
+  readerInk=readerColors.ink;readerAccent=readerColors.accent;
+  readingSize=choice==0?v.font:16;
   host.setBackgroundColor(WHITE);
   host.setSystemUiVisibility((dark?0:0x2010)|0x700);
   getWindow().setStatusBarColor(WHITE);getWindow().setNavigationBarColor(WHITE);
@@ -894,7 +907,7 @@ public class Main extends Activity {
    for(int i=0;i<3;i++){
     int j=i;LinearLayout tab=box(true);tab.setGravity(Gravity.CENTER);
     TextView label=action(names[i],i==mode?18:16,i==mode?BLACK:GRAY,()->{if(j==1&&mode==1)wall.scrollTo(0,0);else feed(j,true);});
-    label.setSelected(i==mode);label.setTypeface(i==mode?strong:medium);
+    label.setSelected(i==mode);label.setTypeface(i==mode?strong:medium);fitLabel(label,i==mode?18:16);
     if(i==0){
      FrameLayout cell=new FrameLayout(this);cell.setClipChildren(false);tab.setClipChildren(false);cell.addView(label,MATCH_PARENT,MATCH_PARENT);
      dotLabel=label;dot=txt("",11,-1,true);dot.setVisibility(View.GONE);
@@ -1466,7 +1479,7 @@ public class Main extends Activity {
    boolean byTag=mode==3&&!topicFolder&&!topicBranch;
    if(mode==3&&!topicFolder&&topicBranch){where+=" AND "+Store.TAG_TREE;Collections.addAll(args,topic,topic,topic);}
    if(byTag){where+=" AND t.tag=?";args.add(topic);}
-   if(!search.isEmpty()){where+=" AND (instr(title,?)>0 OR instr(summary,?)>0 OR instr(path,?)>0)";args.add(search);args.add(search);args.add(search);}
+   if(!search.isEmpty()){where+=" AND "+Store.QUICK;Collections.addAll(args,search,search,search,search.toLowerCase(Locale.ROOT),search);}
    if(mode==0)where+=" AND (id IN ("+Store.FOLLOWED_IDS+") OR id IN (SELECT note FROM ("+Store.FOLLOW_TAGS+")))";
    if(mode==4)where+=" AND "+Store.BOOKS;
    if(mode==7)where+=" AND saved>0";
@@ -1581,9 +1594,10 @@ public class Main extends Activity {
   LinearLayout by=box(false);by.setPadding(dp(10),0,0,0);
   String f=r.folder.substring(r.folder.lastIndexOf('/')+1);if(f.isEmpty())f="根目录";
   TextView avatar=txt(Notes.cut(f,1),11,0xff292932,true);avatar.setBackground(bg(colors[Math.floorMod(f.hashCode(),6)],20));
-  if(filing==null)add(by,avatar,21,21,0);
-  TextView who=txt("  "+f,12,GRAY,false);who.setSingleLine();who.setEllipsize(TextUtils.TruncateAt.END);who.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
-  add(by,who,0,32,1);
+  if(filing==null)add(by,getResources().getConfiguration().fontScale>1.25f?fitLabel(avatar,11):avatar,21,21,0);
+  TextView who=txt(f,12,GRAY,false);who.setPadding(dp(5),0,0,0);who.setSingleLine();who.setEllipsize(TextUtils.TruncateAt.END);who.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+  if(getResources().getConfiguration().fontScale>1.25f)fitLabel(who,12);
+  add(by,who,0,40,1);
   if(filing!=null)add(by,ux.icon("more",GRAY,"调整收藏分组",filing),44,48,0);
   add(by,heart(r),filing!=null?44:48,48,0);add(b,by,MATCH_PARENT,48,0);return b;
  }

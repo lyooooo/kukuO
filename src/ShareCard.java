@@ -24,16 +24,16 @@ final class ShareCard {
  Canvas c;
  int y=72;
  ShareCard(ImageExport editor){
-  e=editor;boolean dark=e.night;
-  paper=dark?NIGHT:PAPER;ink=dark?0xfff8f5ff:0xff302644;
-  body=ink;muted=dark?0xffbeb4d0:0xff71687f;
-  accent=dark?0xffbfa4ff:0xff7c3aed;marker=dark?0xff382b55:0xfff1ebff;
+  e=editor;colors=e.cardColors();
+  paper=colors.paper;ink=body=colors.ink;muted=colors.muted;
+  accent=colors.accent;marker=colors.soft;
  }
  static BitMatrix qr(String url)throws WriterException{
   return new QRCodeWriter().encode(url,BarcodeFormat.QR_CODE,1,1,Collections.singletonMap(EncodeHintType.CHARACTER_SET,"UTF-8"));
  }
  static final int LEFT=80,WIDTH=920;
- static final int PAPER=0xfffefcff,NIGHT=0xff211b30;
+ static final int PAPER=ReadingColors.LIGHT,NIGHT=ReadingColors.DARK;
+ final ReadingColors colors;
  final int accent,marker;
  static final class Book {
   static Typeface load(Main a){
@@ -158,7 +158,7 @@ final class ShareCard {
  void quoteBlock(CharSequence text,int size){
   int top=y;
   if(text.length()==0){
-   layer(top,()->{paint.setColor(marker);c.drawRect(LEFT,top,LEFT+WIDTH,top+3,paint);});
+   layer(top,()->{paint.setColor(colors.line);c.drawRect(LEFT,top,LEFT+WIDTH,top+3,paint);});
    y+=3;return;
   }
   TextPaint p=new TextPaint(Paint.ANTI_ALIAS_FLAG|Paint.SUBPIXEL_TEXT_FLAG);
@@ -168,7 +168,7 @@ final class ShareCard {
   int h=block.getHeight();breaks(block,top);
   if(h>StripPng.MAX_HEIGHT-y)throw new IllegalArgumentException();
   layer(top,()->{
-   c.save();c.translate(LEFT,top);paint.setColor(e.night?accent:0xffc5aeff);
+   c.save();c.translate(LEFT,top);paint.setColor(colors.quote);
    c.drawRoundRect(0,0,9,h,4,4,paint);
    c.translate(45,0);block.draw(c);c.restore();
   });
@@ -192,14 +192,31 @@ final class ShareCard {
    y+=block.getHeight();if(y>StripPng.MAX_HEIGHT)throw new IllegalArgumentException();
   }
  }
+ void codeBlock(String source){
+  TextPaint p=new TextPaint(Paint.ANTI_ALIAS_FLAG|Paint.SUBPIXEL_TEXT_FLAG);
+  p.setTypeface(Typeface.MONOSPACE);p.setColor(ink);
+  p.setTextSize(Math.round(34*e.shareSize/18f));
+  StaticLayout block=StaticLayout.Builder.obtain(source,0,source.length(),p,WIDTH-64)
+    .setIncludePad(true).setLineSpacing(0,1.14f).build();
+  int top=y,h=block.getHeight()+52;
+  if(h>StripPng.MAX_HEIGHT-y)throw new IllegalArgumentException();
+  breaks(block,top+26);
+  layer(top,()->{
+   c.save();c.translate(LEFT,top);
+   paint.setColor(colors.panel);
+   c.drawRoundRect(0,0,WIDTH,h,20,20,paint);
+   c.translate(32,26);block.draw(c);c.restore();
+  });
+  y+=h;
+ }
  void panel(int i){
   int from=e.tops.get(i),to=e.ends.get(i),top=y;
   float zoom=928f/e.sourceWidth();
   int h=(int)Math.ceil((to-from)*zoom);
   if(h>StripPng.MAX_HEIGHT-y)throw new IllegalArgumentException();
   layer(top,()->{
-   c.save();c.translate(76,top);c.clipRect(0,0,928,h);c.drawColor(e.a.readerPaper);
-   c.scale(zoom,zoom);e.drawSection(c,from,to,e.a.readerPaper);c.restore();
+   c.save();c.translate(76,top);c.clipRect(0,0,928,h);c.drawColor(paper);
+   c.scale(zoom,zoom);e.drawSection(c,from,to,paper);c.restore();
   });
   y+=h;
  }
@@ -233,6 +250,8 @@ final class ShareCard {
    int level=e.headings.get(i);
    beginBlock(chapters,level,e.separator(i),size);
    if(e.lists.get(i)!=null){list(e.lists.get(i),size);continue;}
+   String source=e.codeBlocks.get(i);
+   if(source!=null){codeBlock(source);continue;}
    CharSequence quote=e.quotes.get(i);
    if(quote!=null){quoteBlock(quote,size);continue;}
    if(line==null)panel(i);else textBlock(line.trim(),size,level);
@@ -254,7 +273,7 @@ final class ShareCard {
    layers.get(i).run();
   }
   if(clip.bottom<divider)return;
-  paint.setColor(e.night?0xff473c60:0xffe3dfee);c.drawRect(76,divider,1004,divider+2,paint);
+  paint.setColor(colors.line);c.drawRect(76,divider,1004,divider+2,paint);
   int mid=divider+(e.code==null?88:125);
   if(e.showLogo){
    Glyph.brand(c,76,mid-38,76);

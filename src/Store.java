@@ -321,6 +321,18 @@ class Store {
     }finally{db.endTransaction();}
    }
   }
+  // Keep properties out of item.* (feed, covers and exports). NULL is an
+  // unfinished upgrade, no row means the note has no front matter.
+  if(DatabaseUtils.longForQuery(db,"SELECT count(*) FROM sqlite_master WHERE name='note_property'",null)==0){
+   db.beginTransactionNonExclusive();
+   try{
+    db.execSQL("CREATE TABLE IF NOT EXISTS note_property(note INTEGER PRIMARY KEY,fields TEXT)");
+    db.execSQL("CREATE INDEX IF NOT EXISTS property_pending ON note_property(note) WHERE fields IS NULL");
+    db.execSQL("CREATE TRIGGER IF NOT EXISTS property_drop AFTER DELETE ON item BEGIN DELETE FROM note_property WHERE note=old.id; END");
+    db.execSQL("INSERT OR IGNORE INTO note_property(note) SELECT id FROM item");
+    db.setTransactionSuccessful();
+   }finally{db.endTransaction();}
+  }
   last=DatabaseUtils.longForQuery(db,"SELECT coalesce(max(last),0) FROM meta",null);
  }
  // cid=0 is a note. Annotation IDs are positive and stable across edits.
@@ -574,13 +586,23 @@ class Store {
   out[4]=DatabaseUtils.longForQuery(db,"SELECT count(*) FROM item WHERE hidden=0 AND miss<2 AND "+BOOKS,null);
   return out;
  }
- static final String QUICK="(instr(lower(title),lower(?))>0 OR instr(lower(summary),lower(?))>0 OR instr(lower(path),lower(?))>0 OR id IN (SELECT note FROM note_tag WHERE tag=?))";
+ static final String QUICK="(instr(lower(title),lower(?))>0 OR instr(lower(summary),lower(?))>0 OR instr(lower(path),lower(?))>0 OR id IN (SELECT note FROM note_tag WHERE tag=?) OR id IN (SELECT note FROM note_property WHERE instr(lower(fields),lower(?))>0))";
  List<Row> find(String q,boolean reverse,int limit){return find(q,reverse,limit,0,null);}
  List<Row> find(String q,boolean reverse,int limit,int offset,android.os.CancellationSignal stop){
   List<Row> out=new ArrayList<>();
-  String sql="SELECT * FROM item WHERE hidden=0 AND miss<2 AND "+QUICK+" ORDER BY mtime "+(reverse?"ASC":"DESC")+",id LIMIT "+limit+" OFFSET "+offset;
-  try(Cursor c=db.rawQuery(sql,new String[]{q,q,q,q.toLowerCase(Locale.ROOT)},stop)){
-   while(c.moveToNext())out.add(new Row(c));
+  String sql="SELECT item.*,(SELECT fields FROM note_property WHERE note=item.id) FROM item WHERE hidden=0 AND miss<2 AND "+QUICK+" ORDER BY mtime "+(reverse?"ASC":"DESC")+",id LIMIT "+limit+" OFFSET "+offset;
+  try(Cursor c=db.rawQuery(sql,new String[]{q,q,q,q.toLowerCase(Locale.ROOT),q},stop)){
+   String needle=q.toLowerCase(Locale.ROOT);
+   while(c.moveToNext()){
+    Row row=new Row(c);
+    String fields=c.getString(c.getColumnCount()-1);
+    if(fields!=null&&!needle.isEmpty()){
+     for(String line:fields.split("\n"))if(line.toLowerCase(Locale.ROOT).contains(needle)){
+      row.propertyHit=line;break;
+     }
+    }
+    out.add(row);
+   }
   }
   return out;
  }
@@ -700,7 +722,7 @@ class Store {
  static class Row{
   volatile long shelf=-1;
   String lockedStyle;
-  long priorSeed=-1;boolean manual;int start=-1,end=-1;long coverSeed=-1;long id,mtime,reviewTime,savedTime;String createdDate="",samples,excerpt;String doc,path,folder,title,summary,cover,comment; boolean liked,saved;
+  long priorSeed=-1;boolean manual;int start=-1,end=-1;long coverSeed=-1;long id,mtime,reviewTime,savedTime;String createdDate="",samples,excerpt,propertyHit;String doc,path,folder,title,summary,cover,comment; boolean liked,saved;
   // Annual-only Canvas projection. Negative keys cannot alias a Markdown row.
   Row(long boardId,String name,long modified){
    id=boardId;path=name;mtime=modified;folder=dir();title=cardTitle();
@@ -923,8 +945,58 @@ class Store {
  }
  final Random rand=new Random();
  static final Object lock=new Object();
+ void putProperties(long id,String text){
+  if(text.isEmpty())db.execSQL("DELETE FROM note_property WHERE note=?",new Object[]{id});
+  else db.execSQL("INSERT OR REPLACE INTO note_property VALUES(?,?)",new Object[]{id,text});
+ }
+ boolean pendingProperties(){
+  return DatabaseUtils.longForQuery(db,"SELECT EXISTS(SELECT 1 FROM note_property p JOIN item i ON i.id=p.note WHERE p.fields IS NULL AND "+VISIBLE+")",null)!=0;
+ }
+ // Upgrade only. Read just the header, without updating the item, its
+ // notification state, or the full-text index. Resume after interruption.
+ String readProperties(String doc)throws IOException{
+  InputStream stream=cr.openInputStream(uri(doc));
+  if(stream==null)throw new IOException();
+  try(Reader in=new InputStreamReader(stream,StandardCharsets.UTF_8)){
+   char[] buf=new char[4096];StringBuilder text=new StringBuilder();
+   int start=0;
+   while(text.length()<131072){
+    int n=in.read(buf,0,Math.min(buf.length,131072-text.length()));
+    if(n<0)break;
+    text.append(buf,0,n);
+    for(int end;(end=text.indexOf("\n",start))>=0;start=end+1){
+     String line=text.substring(start,end);
+     if(start==0){
+      if(!Notes.withoutBOM(line).trim().equals("---"))return "";
+     }else if((line.startsWith("---")||line.startsWith("..."))&&line.trim().length()==3)return NoteInfo.searchFields(text.toString());
+    }
+   }
+   return NoteInfo.searchFields(text.toString());
+  }
+ }
+ void backfillProperties()throws InterruptedException{
+  long after=Long.MIN_VALUE;
+  while(true){
+   check();
+   Map<Long,String> batch=new LinkedHashMap<>();
+   try(Cursor c=db.rawQuery("SELECT p.note,i.doc FROM note_property p JOIN item i ON i.id=p.note WHERE p.fields IS NULL AND p.note>? AND "+VISIBLE+" ORDER BY p.note LIMIT 32",new String[]{""+after})){
+    while(c.moveToNext())batch.put(c.getLong(0),c.getString(1));
+   }
+   if(batch.isEmpty())return;
+   for(Map.Entry<Long,String> e:batch.entrySet()){
+    check();after=e.getKey();
+    try{e.setValue(readProperties(e.getValue()));}
+    catch(IOException|SecurityException unavailable){e.setValue(null);}
+   }
+   db.beginTransactionNonExclusive();
+   try{
+    for(Map.Entry<Long,String> e:batch.entrySet())if(e.getValue()!=null)putProperties(e.getKey(),e.getValue());
+    db.setTransactionSuccessful();
+   }finally{db.endTransaction();}
+  }
+ }
  void scan(boolean deep,Runnable first)throws Exception{
-  synchronized(lock){check();config();inventory(deep,first);backfillPhrases();}
+  synchronized(lock){check();config();inventory(deep,first);backfillProperties();backfillPhrases();}
  }
  void inventory(boolean deep,Runnable first)throws Exception{inventory(deep,first,false);}
  void inventory(boolean deep,Runnable first,boolean verifyNow)throws Exception{
@@ -995,6 +1067,7 @@ class Store {
        String s;boolean fullLengthAtLimit;
        try{String full=raw(doc,131072,v);fullLengthAtLimit=full.length()==131072;s=Notes.body(full);
         v.put("birth",Notes.birth(full));
+        v.put("_fields",NoteInfo.searchFields(full));
         v.put("album",Notes.album(s)?1:0);
         v.put("tagged",2);v.put("_tags",String.join("\n",Notes.tags(full)));
        }catch(Exception e){errors++;continue;}
@@ -1379,7 +1452,7 @@ class Store {
   db.execSQL("UPDATE OR IGNORE filing SET note=? WHERE note=?",ids);
   db.execSQL("UPDATE OR IGNORE note_cover SET note=? WHERE note=?",ids);
   db.execSQL("DELETE FROM note_cover WHERE note=?",new Object[]{next});
-  for(String table:new String[]{"note_tag","cover_phrase","phrase_pending","follow_update"}){
+  for(String table:new String[]{"note_tag","cover_phrase","phrase_pending","follow_update","note_property"}){
    db.execSQL("DELETE FROM "+table+" WHERE note=?",new Object[]{old});
    db.execSQL("UPDATE "+table+" SET note=? WHERE note=?",ids);
   }
@@ -1411,6 +1484,7 @@ class Store {
     if(checkReused)separateReplacement(v);
     boolean updated=notify&&v.containsKey("mtime")&&v.containsKey("bytes")&&v.containsKey("path")&&DatabaseUtils.longForQuery(db,"SELECT NOT EXISTS(SELECT 1 FROM item WHERE doc=? AND mtime IS ? AND bytes IS ? AND title IS ? AND summary IS ? AND path IS ?)",new String[]{v.getAsString("doc"),v.getAsString("mtime"),v.getAsString("bytes"),v.getAsString("title"),v.getAsString("summary"),v.getAsString("path")})!=0;
     String tags=v.getAsString("_tags");v.remove("_tags");
+    String fields=v.getAsString("_fields");v.remove("_fields");
     if(db.update("item",v,"doc=?",new String[]{v.getAsString("doc")})==0){
      v.put("id",(rand.nextLong()&0x3fffffffffffffffL)+1);db.insertOrThrow("item",null,v);
      db.execSQL("INSERT INTO rename_pending VALUES(?,1)",new Object[]{v.getAsLong("id")});
@@ -1418,6 +1492,7 @@ class Store {
     long note=v.containsKey("id")?v.getAsLong("id"):DatabaseUtils.longForQuery(db,"SELECT id FROM item WHERE doc=?",new String[]{v.getAsString("doc")});
     db.execSQL("DELETE FROM note_tag WHERE note=?",new Object[]{note});
     if(!tags.isEmpty())for(String tag:tags.split("\n"))db.execSQL("INSERT OR IGNORE INTO note_tag VALUES(?,?)",new Object[]{tag,note});
+    if(fields!=null)putProperties(note,fields);
     if(v.containsKey("samples"))indexPhrases(note,v.getAsString("samples"));
     if(updated)markUpdates(note);
    }

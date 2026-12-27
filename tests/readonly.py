@@ -7,6 +7,13 @@ assert 'save(Context context,Bitmap bitmap)' in gallery
 assert 'Uri owned=media.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),values)' in gallery
 assert '"Pictures/kukuO"' in gallery and 'if(!done)media.delete(owned,null,null)' in gallery
 assert 'Uri.parse' not in gallery and 'DocumentsContract' not in gallery
+# The migration package goes only to a user-chosen CREATE_DOCUMENT destination.
+migration=Path('src/Migration.java').read_text()
+dest='a.getContentResolver().openOutputStream(uri,"w")'
+assert 'request==EXPORT?Intent.ACTION_CREATE_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT' in migration
+assert 'if(save&&insideLibrary(uri))' in migration and migration.index('if(save&&insideLibrary(uri))')<migration.index(dest)
+assert migration.count(dest)==1
+src=src.replace(dest,'')
 assert src.count('openOutputStream(')==1 and 'media.openOutputStream(owned)' in gallery
 src=src.replace('media.openOutputStream(owned)','')
 for forbidden in ['FLAG_GRANT_WRITE_URI_PERMISSION','openOutputStream(', 'createDocument(', 'deleteDocument(', 'renameDocument(', 'moveDocument(', 'removeDocument(', 'copyDocument(', 'openFileDescriptor(', 'getExternalStorageDirectory(']:

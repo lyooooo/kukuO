@@ -76,14 +76,14 @@ final class FontPage {
   a.fontPage=this;
   LinearLayout page=x.col(),bar=x.row();page.setBackgroundColor(a.BG);
   x.add(bar,x.icon("back",a.BLACK,"返回",()->leave(false)),64,52);
-  x.add(bar,a.txt(draft==null?"笔记字体与字号":"封面字体与字号",18,a.BLACK,true),0,52);
-  x.add(bar,x.act("完成",15,a.RED,()->leave(true)),64,52);x.put(page,bar);
+  x.add(bar,a.fitLabel(a.txt(draft==null?"笔记字体与字号":"封面字体与字号",18,a.BLACK,true),18),0,52);
+  x.add(bar,a.fitLabel(x.act("完成",15,a.RED,()->leave(true)),15,20),64,52);x.put(page,bar);
   LinearLayout preview=x.col();x.pad(preview,18,14);
   title=x.text("午后的书店",19,a.readerInk,true);
   sample=x.text("推开窗，风翻过一页书。茶还温着，阳光刚好落在手边。 15:30",16,a.readerInk,false);
   sample.setLineSpacing(0,1.35f);sample.setIncludeFontPadding(true);title.setIncludeFontPadding(true);
   x.put(preview,title);a.space(preview,5);x.put(preview,sample);
-  ScrollView paper=new ScrollView(a);paper.setVerticalScrollBarEnabled(false);paper.addView(preview);paper.setBackground(a.bg(a.readerPaper,18));paper.setClipToOutline(true);
+  ScrollView paper=new ScrollView(a);paper.addView(preview);paper.setBackground(a.bg(a.readerPaper,18));paper.setClipToOutline(true);
   LinearLayout top=x.col();x.pad(top,15,4);
   height=Math.max(88,Math.min(186,a.getResources().getConfiguration().screenHeightDp/4));
   LinearLayout hero=x.row();
@@ -98,8 +98,8 @@ final class FontPage {
   LinearLayout options=x.col(),line=x.row();x.pad(options,14,7);options.setBackground(a.bg(a.WHITE,16));
   value=x.text("",15,a.BLACK,true);x.add(line,value,0,42);
   if(draft==null){
-   follow=x.act("跟随系统",13,a.RED,()->{size=0;update();});x.add(line,follow,92,34);
-  }else x.add(line,x.act("恢复默认",13,a.RED,()->{size=20;update();}),88,36);
+   follow=x.act("跟随系统",13,a.RED,()->{size=0;update();});x.add(line,a.fitLabel(follow,13),92,34);
+  }else x.add(line,a.fitLabel(x.act("恢复默认",13,a.RED,()->{size=20;update();}),13),88,36);
   x.put(options,line);
   LinearLayout scale=x.row();
   x.add(scale,x.act("A",14,a.GRAY,()->step(-1)),40,46);
@@ -109,11 +109,11 @@ final class FontPage {
    public void onStopTrackingTouch(SeekBar s){}
    public void onProgressChanged(SeekBar s,int n,boolean user){if(user){size=n+min();update();}}
   });
-  x.add(scale,slider,0,48);x.add(scale,x.act("A",23,a.BLACK,()->step(1)),40,46);
+  x.add(scale,slider,0,48);x.add(scale,a.fitLabel(x.act("A",23,a.BLACK,()->step(1)),23),40,46);
   scale.getChildAt(0).setContentDescription("减小字号");scale.getChildAt(2).setContentDescription("增大字号");
   x.put(options,scale);x.put(body,options);
   LinearLayout header=x.row();x.add(header,x.text("字体库",16,a.BLACK,true),0,52);
-  x.add(header,x.act("＋ 导入字体",14,a.RED,()->c.pick(true)),100,48);x.put(body,header);
+  x.add(header,a.fitLabel(x.act("＋ 导入字体",14,a.RED,()->c.pick(true)),14),100,48);x.put(body,header);
   list=x.col();x.put(body,list);reload();
   a.space(body,10);x.put(body,x.label("支持 TTF、OTF，可多选。笔记和封面共用字体库，分别设置。"));a.space(body,24);
   if(a.screen==2&&draft==null)overlay(page,false);
@@ -138,7 +138,7 @@ final class FontPage {
   export=e;key=e.faceKey;a.fontPage=this;
   LinearLayout b=x.col(),bar=x.row();x.pad(b,16,10);b.setBackground(a.bg(a.WHITE,20));
   x.add(bar,x.text("全部字体",17,a.BLACK,true),0,48);
-  x.add(bar,x.act("＋ 导入字体",14,a.RED,()->c.pick(true)),100,48);x.put(b,bar);
+  x.add(bar,a.fitLabel(x.act("＋ 导入字体",14,a.RED,()->c.pick(true)),14),100,48);x.put(b,bar);
   ScrollView sc=new ScrollView(a);list=x.col();sc.addView(list);x.add(b,sc,MATCH_PARENT,0);
   reload();overlay(b,true);
  }
@@ -168,7 +168,7 @@ final class FontPage {
   if(!imported(k))label.setTypeface(system(a,k));
   x.add(tap,label,0,54);
   if(!imported(k)){
-   TextView demo=a.txt("月光 Aa",16,a.GRAY,false);demo.setTypeface(system(a,k));x.add(tap,demo,94,54);
+   TextView demo=a.txt("月光 Aa",16,a.GRAY,false);demo.setTypeface(system(a,k));x.add(tap,a.fitLabel(demo,16,20),94,54);
   }
   x.add(tap,x.icon("check",a.RED,null,null),26,48);
   if(export!=null){

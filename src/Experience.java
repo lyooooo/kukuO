@@ -331,7 +331,7 @@ final class Experience {
   LinearLayout body=col(),top=row();add(outer,body,0,WRAP_CONTENT);
   String stamp=time(c);
   if(c.created!=0&&android.text.format.DateUtils.isToday(c.created))stamp=(child?"":"今天 ")+stamp.substring(11);
-  TextView info=label((child?"":nickname()+"  ")+stamp);ell(info,2);add(top,info,0,WRAP_CONTENT);
+  TextView info=label((child?"":nickname()+"  ")+stamp);ell(info,3);add(top,info,0,WRAP_CONTENT);
   add(top,commentHeart(c),48,48);add(top,forward(c),48,48);put(body,top);
   if(quote!=null){TextView ref=label("↳ "+quote);ell(ref,1);put(body,ref);}
   TextView content=text(c.text,16,a.BLACK,false);content.setLineSpacing(dp(2),1.08f);content.setMinimumHeight(dp(36));
@@ -454,7 +454,7 @@ final class Experience {
    View mark=icon(icons[i],color,null,null);mark.setSelected(on);
    cell.setSelected(on);cell.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x187c3aed),null,a.bg(-1,22)));
    add(cell,mark,24,24);a.space(cell,NAV_GAP);TextView navLabel=a.txt(names[i],12,color,on);
-   navLabel.setTypeface(on?a.strong:a.medium);navLabel.setSingleLine();add(cell,navLabel,MATCH_PARENT,20);
+   navLabel.setTypeface(on?a.strong:a.medium);navLabel.setMinHeight(dp(20));navLabel.setMaxLines(1);add(cell,navLabel,MATCH_PARENT,WRAP_CONTENT);
    cell.setOnClickListener(v->{tagFromSearch=false;fromDrawer=false;settingsMe=false;
     if(on&&i==4&&profileScroll!=null){profileScroll.smoothScrollTo(0,0);return;}
     if(on&&i==3&&a.wall!=null){a.wall.smoothScrollTo(0,0);a.syncConfig();return;}
@@ -471,7 +471,7 @@ final class Experience {
   LinearLayout b=row();
   for(int j=0;j<names.length;j++){
    int index=j;boolean on=index==current;
-   LinearLayout t=col();t.setGravity(Gravity.CENTER);add(t,a.txt(names[j],on?16:15,on?a.BLACK:a.GRAY,on),MATCH_PARENT,43);
+   LinearLayout t=col();t.setGravity(Gravity.CENTER);add(t,a.fitLabel(a.txt(names[j],on?16:15,on?a.BLACK:a.GRAY,on),on?16:15),MATCH_PARENT,43);
    View dot=new View(a);if(on)dot.setBackground(a.bg(a.RED,4));add(t,dot,25,3);
    t.setSelected(on);t.setOnClickListener(v->{if(!on)click.accept(index);});add(b,t,0,49);
   }return b;
@@ -479,8 +479,9 @@ final class Experience {
  void settings(){section=0;settingsMe=a.screen==ME;if(settingsMe)profileY=profileScroll.getScrollY();a.prefsPage();a.syncConfig();}
  void stats(LinearLayout bar,long value,String title,Runnable run){
   LinearLayout item=col();item.setGravity(Gravity.CENTER);
-  TextView count=a.txt(""+value,18,-1,true);count.setMaxLines(1);if(value>99999)count.setAutoSizeTextTypeUniformWithConfiguration(11,18,1,android.util.TypedValue.COMPLEX_UNIT_SP);
-  add(item,count,MATCH_PARENT,26);add(item,a.txt(title,12,0xffeeeeee,false),MATCH_PARENT,21);item.setOnClickListener(v->run.run());add(bar,item,0,52);
+  TextView count=a.txt(""+value,18,-1,true);a.fitLabel(count,18);
+  TextView label=a.txt(title,12,0xffeeeeee,false);label.setMinHeight(dp(21));
+  add(item,count,MATCH_PARENT,26);add(item,label,MATCH_PARENT,WRAP_CONTENT);item.setOnClickListener(v->run.run());item.setMinimumHeight(dp(52));add(bar,item,0,WRAP_CONTENT);
  }
  int likeScope;
  long shelfId=-1;
@@ -812,7 +813,7 @@ final class Experience {
     add(head,text(caption,15,a.BLACK,true),0,44);
     if(prior==null){
      TextView order=inline(act(oldest?"最早在前":"最新在前",13,a.GRAY,()->{oldest=!oldest;profile(0,true);}),"sort",16);
-     add(head,order,86,44);
+     order.setMinWidth(dp(86));add(head,order,WRAP_CONTENT,44);
     }
     put(list,head);
    }
@@ -854,11 +855,11 @@ final class Experience {
   LinearLayout head=col(),actions=row();head.setPadding(dp(13),dp(4),dp(13),dp(17));
   add(actions,icon("menu",-1,"打开侧边栏",this::drawer),44,44);add(actions,new View(a),0,1);
   add(actions,icon("search",-1,"搜索",this::openSearch),44,44);
-  add(actions,inline(act("设置",14,-1,this::settings),"gear",17),72,44);put(head,actions);
+  add(actions,a.fitLabel(inline(act("设置",14,-1,this::settings),"gear",17),14),72,44);put(head,actions);
   LinearLayout identity=row();pad(identity,6,6);add(identity,avatar(),66,66);a.spaceHorizontal(identity,14);
-  LinearLayout name=col();TextView nick=text(nickname(),23,-1,true);ell(nick,1);LinearLayout edit=row();edit.setWeightSum(1);add(edit,nick,0,36);add(edit,icon("edit",-1,"编辑资料",this::editProfile),36,36);add(name,edit,WRAP_CONTENT,36);TextView who=text(a.libraries.name(s.tree)+"  ⌄",13,-1,false);ell(who,1);
+  LinearLayout name=col();TextView nick=text(nickname(),23,-1,true);ell(nick,1);LinearLayout edit=row();edit.setWeightSum(1);nick.setMinHeight(dp(36));add(edit,nick,0,WRAP_CONTENT);add(edit,icon("edit",-1,"编辑资料",this::editProfile),36,36);add(name,edit,WRAP_CONTENT,WRAP_CONTENT);TextView who=text(a.libraries.name(s.tree)+"  ⌄",13,-1,false);ell(who,1);
   who.setContentDescription("切换笔记库");who.setOnClickListener(v->a.libraries.show(false));add(name,who,MATCH_PARENT,38);add(identity,name,0,WRAP_CONTENT);
-  identity.setContentDescription("编辑头像和背景");identity.setOnClickListener(v->editProfile());put(head,identity);a.space(head,10);LinearLayout numbers=row();add(head,numbers,MATCH_PARENT,54);put(body,banner(head));
+  identity.setContentDescription("编辑头像和背景");identity.setOnClickListener(v->editProfile());put(head,identity);a.space(head,10);LinearLayout numbers=row();numbers.setMinimumHeight(dp(54));add(head,numbers,MATCH_PARENT,WRAP_CONTENT);put(body,banner(head));
   LinearLayout sections=tabs(new String[]{"批注","喜欢","本地收藏"},which,j->profile(j,true));sections.setBackgroundColor(a.WHITE);put(body,sections);line(body);
   LinearLayout list=col();pad(list,which==2?8:which==0?12:16,which==0?0:5);put(body,list);
   if(which==0){scroll.setFillViewport(true);list.setBackgroundColor(a.BG);body.setBackgroundColor(a.BG);}
@@ -1030,7 +1031,7 @@ final class Experience {
  void searchPage(boolean focus){
   LinearLayout page=col(),bar=row();add(bar,icon("back",a.BLACK,"返回",a::onBackPressed),44,52);
   LinearLayout container=row();container.setBackground(a.bg(a.BG,22));a.spaceHorizontal(container,12);add(container,icon("search",a.GRAY,null,null),18,38);a.spaceHorizontal(container,FIELD_GAP);
-  EditText input=field=new EditText(a);input.setSingleLine();input.setTextSize(15);input.setTextColor(a.BLACK);input.setHintTextColor(a.GRAY);input.setBackground(null);input.setPadding(0,0,0,0);input.setHint("搜笔记、批注或标签");input.setText(term);input.setSelection(term.length());input.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+  EditText input=field=new EditText(a);input.setSingleLine();input.setTextSize(15);input.setTextColor(a.BLACK);input.setHintTextColor(a.GRAY);input.setBackground(null);input.setPadding(0,0,0,0);input.setHint("搜笔记、属性、批注或标签");input.setText(term);input.setSelection(term.length());input.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
   add(container,input,0,42);
   View clear=icon("close",a.GRAY,"清空输入",()->input.setText(""));clear.setContentDescription("清空输入");add(container,clear,32,40);add(bar,container,0,42);
   Runnable submit=()->{hideKeyboard();remember();loadResults();};
@@ -1062,7 +1063,7 @@ final class Experience {
  void result(LinearLayout b,Row r,Comment c,String q){
   LinearLayout link=row(),info=col();pad(link,0,12);
   TextView title=text("",16,a.BLACK,true);title.setText(highlight(r.cardTitle(),q));ell(title,2);put(info,title);
-  TextView excerpt=label("");String raw=c==null?r.summary:c.text;
+  TextView excerpt=label("");String raw=c!=null?c.text:r.propertyHit!=null?r.propertyHit:r.summary;
   if(raw==null)raw="";
   int start=Math.max(0,raw.toLowerCase(Locale.ROOT).indexOf(q.toLowerCase(Locale.ROOT))-30);
   excerpt.setText(highlight((start>0?"…":"")+Notes.cut(raw.substring(Math.min(start,raw.length())),160),q));ell(excerpt,3);put(info,excerpt);
@@ -1083,7 +1084,7 @@ final class Experience {
   }
   if(!picks.isEmpty()){
    LinearLayout top=row();add(top,text("猜你想找",16,a.BLACK,true),0,46);
-   add(top,act("换一换",13,a.GRAY,()->{Collections.shuffle(picks);b.removeAllViews();suggestions(b,picks,recent);}),62,46);put(b,top);
+   add(top,a.fitLabel(act("换一换",13,a.GRAY,()->{Collections.shuffle(picks);b.removeAllViews();suggestions(b,picks,recent);}),13),62,46);put(b,top);
    LinearLayout pair=null;
    for(int j=0;j<Math.min(picks.size(),6);j++){
     if(j%2==0){pair=row();put(b,pair);}
@@ -1144,7 +1145,7 @@ final class Experience {
   SearchPage(LinearLayout list,Store store,CancellationSignal stop){
    this.list=list;this.store=store;this.stop=stop;
    LinearLayout header=row();add(header,count,0,40);
-   if(which!=2)add(header,inline(act(rev?"最早优先":"最近优先",13,a.GRAY,()->{reverse=!reverse;searchY=0;loadResults();}),"sort",16),80,40);
+   if(which!=2)add(header,a.fitLabel(inline(act(rev?"最早优先":"最近优先",13,a.GRAY,()->{reverse=!reverse;searchY=0;loadResults();}),"sort",16),13),80,40);
    put(list,header);put(list,items);
    more=act("查看更多",15,a.RED,()->fetch(24,which==0));
    add(list,more,MATCH_PARENT,54);more.setVisibility(View.GONE);
@@ -1246,13 +1247,26 @@ final class Experience {
   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(MATCH_PARENT,1);
   lp.leftMargin=dp(14)+dp(24)+dp(ROW_GAP);b.addView(divider,lp);
  }
+ // The name and its value normally share a baseline. Give a long value its own
+ // line rather than squeezing both into narrow columns.
+ void settingText(LinearLayout item,TextView name,TextView info,int gap,int trailing){
+  int room=dp(a.getResources().getConfiguration().screenWidthDp-30-24-ROW_GAP-trailing)
+   -item.getPaddingLeft()-item.getPaddingRight();
+  float need=name.getPaint().measureText(name.getText().toString())+dp(gap)+info.getPaint().measureText(info.getText().toString());
+  if(info.length()>0&&need>room){
+   LinearLayout copy=col();put(copy,name);a.space(copy,2);put(copy,info);add(item,copy,0,WRAP_CONTENT);
+  }else{
+   add(item,name,WRAP_CONTENT,WRAP_CONTENT);a.spaceHorizontal(item,gap);
+   info.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);add(item,info,0,WRAP_CONTENT);
+  }
+ }
  LinearLayout option(LinearLayout b,String symbol,String title,String value,Runnable run){
   if(b.getChildCount()>0)settingDivider(b);
   LinearLayout item=row();item.setMinimumHeight(dp(56));item.setPadding(dp(14),dp(10),dp(10),dp(10));
   item.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x207e7e88),null,new ColorDrawable(-1)));
   if(symbol==null)a.spaceHorizontal(item,24);else add(item,tintIcon(symbol),24,28);a.spaceHorizontal(item,ROW_GAP);
-  TextView name=text(title,15,a.BLACK,false);name.setMaxWidth(dp(145));add(item,name,WRAP_CONTENT,WRAP_CONTENT);
-  a.spaceHorizontal(item,8);TextView info=label(value);info.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);ell(info,2);add(item,info,0,WRAP_CONTENT);
+  TextView info=label(value);ell(info,2);
+  settingText(item,text(title,15,a.BLACK,false),info,8,23);
   add(item,icon("arrow",a.GRAY,null,null),23,26);
   item.setOnClickListener(v->run.run());put(b,item);return item;
  }
@@ -1941,10 +1955,19 @@ final class Experience {
   }catch(android.content.pm.PackageManager.NameNotFoundException impossible){throw new IllegalStateException(impossible);}
   }else if(section==LIBRARY){
   LinearLayout library=group(body,"当前笔记库");
-  LinearLayout vault=row();pad(vault,15,12);LinearLayout title=col();
-  TextView n=text(a.libraries.name(a.store.tree),16,a.BLACK,true);ell(n,2);put(title,n);a.space(title,3);
-  TextView count=label("只读访问");put(title,count);add(vault,title,0,WRAP_CONTENT);
-  TextView change=act("切换笔记库",14,a.RED,()->a.libraries.show(false));add(vault,change,92,48);put(library,vault);
+  LinearLayout vault=row();pad(vault,15,12);
+  TextView n=text(a.libraries.name(a.store.tree),16,a.BLACK,true);ell(n,2);
+  TextView count=label("只读访问"),change=act("切换笔记库",14,a.RED,()->a.libraries.show(false));
+  count.setPadding(0,0,dp(FIELD_GAP),0);
+  int column=dp(a.getResources().getConfiguration().screenWidthDp-60-92-FIELD_GAP);
+  if(Math.max(n.getPaint().measureText(n.getText().toString()),count.getPaint().measureText("9999 篇笔记 · 只读"))>column){
+   vault.setOrientation(LinearLayout.VERTICAL);put(vault,n);
+   LinearLayout actions=row();add(actions,a.fitLabel(count,13),0,48);add(actions,a.fitLabel(change,14),92,48);put(vault,actions);
+  }else{
+   LinearLayout title=col();put(title,n);a.space(title,3);put(title,count);add(vault,title,0,WRAP_CONTENT);
+   add(vault,a.fitLabel(change,14),92,48);
+  }
+  put(library,vault);
   option(library,"book","管理笔记库",Math.max(1,a.libraries.entries.size())+" 个库",()->a.libraries.show(true));
   option(library,"plus","添加笔记库","",()->a.libraries.pick(null));
   LinearLayout current=group(body,"索引与范围");
@@ -1974,14 +1997,13 @@ final class Experience {
   LinearLayout links=group(body,"当前笔记库");
   LinearLayout destination=row();pad(destination,14,12);
   add(destination,tintIcon("folder"),24,32);a.spaceHorizontal(destination,ROW_GAP);
-  add(destination,text("目标库名",15,a.BLACK,false),WRAP_CONTENT,WRAP_CONTENT);
-  a.spaceHorizontal(destination,12);
-  TextView target=text(a.targetVault(),15,a.BLACK,true);target.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
-  add(destination,target,0,WRAP_CONTENT);put(links,destination);settingDivider(links);
+  settingText(destination,text("目标库名",15,a.BLACK,false),text(a.targetVault(),15,a.BLACK,true),12,0);
+  put(links,destination);settingDivider(links);
   LinearLayout access=row(),copy=col();pad(access,14,12);
   add(access,tintIcon("link"),24,32);a.spaceHorizontal(access,ROW_GAP);
   put(copy,text("允许跳转到 Obsidian",15,a.BLACK,true));a.space(copy,4);
-  put(copy,label(a.external()?"仅对当前库生效，支持新建与打开原文":"已关闭，仍可预先设置新建方式"));
+  TextView description=label(a.external()?"仅对当前库生效，支持新建与打开原文":"已关闭，仍可预先设置新建方式");
+  description.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_BALANCED);put(copy,description);
   add(access,copy,0,WRAP_CONTENT);a.spaceHorizontal(access,8);
   Switch gate=a.toggle("跳转到 Obsidian",a.external());gate.setClickable(false);gate.setFocusable(false);gate.setEnabled(false);
   gate.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -2439,7 +2461,7 @@ final class Experience {
   LinearLayout items=row();strip.addView(items);add(rail,strip,0,80);
   LinearLayout all=col();all.setGravity(Gravity.CENTER);View follow=tintIcon("follow");follow.setBackground(a.bg(a.soft,22));
   add(all,follow,44,44);a.space(all,NAV_GAP);
-  add(all,a.txt("全部关注",12,a.RED,true),72,20);all.setOnClickListener(v->openFollowing());add(rail,all,72,80);
+  add(all,a.fitLabel(a.txt("全部关注",12,a.RED,true),12),72,24);all.setOnClickListener(v->openFollowing());add(rail,all,72,80);
   page.addView(rail,1,new LinearLayout.LayoutParams(MATCH_PARENT,dp(82)));
   wall.filters=()->a.io.execute(()->{
    List<Source> list=sources(store);
@@ -2448,7 +2470,7 @@ final class Experience {
     items.removeAllViews();
     for(Source src:list.subList(0,Math.min(list.size(),16))){
      LinearLayout cell=col();cell.setGravity(Gravity.CENTER);add(cell,portrait(src,44),44,44);
-     TextView label=a.txt(src.name,12,a.BLACK,false);ell(label,1);a.space(cell,NAV_GAP);add(cell,label,62,20);
+     TextView label=a.txt(src.name,12,a.BLACK,false);ell(label,1);a.space(cell,NAV_GAP);add(cell,a.fitLabel(label,12),62,24);
      cell.setOnClickListener(v->openChannel(src));add(items,cell,68,80);
     }
     if(list.isEmpty())add(items,act("＋ 关注文件夹或话题",15,a.RED,this::manageFollows),192,70);

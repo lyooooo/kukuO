@@ -11,6 +11,7 @@ for engine in ('fts5','fts4'):
  db = sqlite3.connect(':memory:')
  db.execute('CREATE TABLE item(id INTEGER PRIMARY KEY,doc,mtime,bytes,title,path,summary,hidden DEFAULT 0,miss DEFAULT 0)')
  db.execute('CREATE TABLE note_tag(tag,note)')
+ db.execute('CREATE TABLE note_property(note INTEGER PRIMARY KEY,fields TEXT)')
  for statement in ddl:
   if 'VIRTUAL TABLE' in statement and engine not in statement:continue
   db.execute(statement)
@@ -19,9 +20,13 @@ for engine in ('fts5','fts4'):
   db.execute("INSERT INTO body_part(note,raw) VALUES(?,?)",(i,'看见芙蓉蛋'))
   db.execute("INSERT INTO body_fts(rowid,terms) VALUES(?,?)",(i,'看 见 芙 蓉 蛋'))
  def found():
-  return [r[0] for r in db.execute(query,('芙蓉蛋','"芙 蓉 蛋"',*(['芙蓉蛋']*4)))]
+  return [r[0] for r in db.execute(query,('芙蓉蛋','"芙 蓉 蛋"',*(['芙蓉蛋']*5)))]
  assert not found()
  db.execute("DELETE FROM body_pending")
+ assert found()==[2]
+ db.execute("INSERT INTO note_property VALUES(2,'aliases: 芙蓉蛋')")
+ assert not found()
+ db.execute("DELETE FROM note_property")
  assert found()==[2]
  db.execute("UPDATE item SET mtime=1 WHERE id=2")
  assert not found()

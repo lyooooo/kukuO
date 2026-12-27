@@ -13,6 +13,93 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=34,manifest=Config.NONE)
 public class AndroidTest {
+ @Test @Config(qualifiers="w320dp-h480dp-mdpi",fontScale=2f) public void compactControls96()throws Exception{
+  Main a=Robolectric.buildActivity(Main.class).setup().get();a.key="compact96";
+  Store s=a.store=new Store(a,Uri.parse("content://demo/tree/demo"),a.key);
+  try{
+   s.config();a.covers.open();a.palette();
+   ImageExport e=new ImageExport(a);e.title="城市散步手记";
+   for(int d:new int[]{1,2,3,4,5,6,6,5,4,3,2,1}){
+    e.headings.put(e.lines.size(),d);e.lines.add("沿河走一段");e.lines.add("傍晚，水面上映着路灯的倒影。");
+   }
+   e.labels.addAll(e.lines);e.last=e.lines.size()-1;e.choose();e.render.run();
+   android.view.View panel=a.ux.dialog.findViewById(android.R.id.content);
+   e.styleTab.performClick();capture(panel,320,480,"/tmp/style96.png");
+   assertTrue(e.scroll.getHeight()>=a.dp(90));assertTrue(e.menu);
+   for(android.widget.TextView t:new android.widget.TextView[]{e.heading,e.author,e.followTheme,e.fontTab,e.saveAction,findText(panel,"取消")}){
+    assertEquals(t.getText().toString(),1,t.getLineCount());assertEquals(0,t.getLayout().getEllipsisCount(0));
+    assertTrue(t.getLayout().getHeight()<=t.getHeight());
+   }
+   // The test measures the content at a simulated size, independently of the window decor.
+   Rect bounds=new Rect();e.saveAction.getDrawingRect(bounds);
+   ((android.view.ViewGroup)panel).offsetDescendantRectToMyCoords(e.saveAction,bounds);
+   assertTrue(new Rect(0,0,panel.getWidth(),panel.getHeight()).contains(bounds));
+   assertTrue(bounds.height()>=a.dp(44));
+   e.pick.performClick();assertTrue(e.picking);e.expandIcon.performClick();
+   assertFalse(e.picking);assertTrue(e.expanded);
+   e.collapseIcon.performClick();e.pick.performClick();e.depthButtons[3].performClick();await75(a);
+   capture(panel,320,480,"/tmp/split96.png");
+   assertTrue(e.separate);assertTrue(e.scroll.getHeight()>=a.dp(90));assertTrue(e.shareAction.isShown());
+   capture(panel,320,720,"/tmp/tall96.png");
+   assertEquals(e.standard.getHeight(),((android.view.View)e.standard.getParent()).getHeight());
+   a.ux.dismiss();a.prefsPage();settle(a);capture(a.root,320,480,"/tmp/settings96.png");
+   android.widget.TextView status=findText(a.root,FontPage.name(a.covers,FontPage.reading(a))+" · 跟随系统");
+   assertNotNull(status);
+   for(int i=0;i<status.getLineCount();i++)assertEquals(0,status.getLayout().getEllipsisCount(i));
+   setting(a,"笔记字体与字号");assertNotNull(a.fontPage);a.fontPage.leave(false);
+  }finally{a.disconnect();}
+ }
+ @Test @Config(qualifiers="w320dp-h720dp-night-mdpi") public void shareAppearance95()throws Exception{
+  for(boolean system:new boolean[]{false,true}){
+   for(int theme:new int[]{Main.SHELL_THEME,3})assertEquals(system,ReadingColors.isDark(theme,"obsidian",system));
+   assertFalse(ReadingColors.isDark(1,"dark",system));
+   assertTrue(ReadingColors.isDark(2,"moonstone",system));
+   for(String token:new String[]{"system",null,""})assertEquals(system,ReadingColors.isDark(0,token,system));
+   for(String token:new String[]{"dark","obsidian"})assertTrue(ReadingColors.isDark(0,token,system));
+   for(String token:new String[]{"light","moonstone"})assertFalse(ReadingColors.isDark(0,token,system));
+  }
+  Main a=Robolectric.buildActivity(Main.class).setup().get();a.key="share95";
+  Store s=a.store=new Store(a,Uri.parse("content://demo/tree/share95"),a.key);
+  try{
+   Vault vault=s.vault=new Vault(s);
+   a.prefs.edit().putBoolean("shareNight",false).remove("shareAppearance").apply();
+   a.palette();assertTrue(a.dark);
+   Picture pic=new Picture();pic.beginRecording(320,160);pic.endRecording();
+   ImageExport e=new ImageExport(a);e.source=pic;e.block(0,123,"标题","分享一张卡片");e.ready();
+   assertTrue(e.followTheme.isSelected());assertTrue(e.night);
+   e.styleTab.performClick();e.render.run();assertNotNull(e.plan);
+   capture(a.ux.dialog.findViewById(android.R.id.content),320,720,"/tmp/appearance95.png");
+   assertEquals(0,e.followTheme.getLayout().getEllipsisCount(0));
+   assertEquals(a.readerPaper,e.plan.card.paper);
+   ExportPlan first=e.plan;e.theme.performClick();assertSame(first,e.plan);assertTrue(e.theme.isSelected());
+   e.light.performClick();e.render.run();assertFalse(e.night);assertTrue(a.dark);
+   assertEquals(ReadingColors.LIGHT,e.plan.card.paper);assertEquals(1,a.prefs.getInt("shareAppearance",-1));
+   assertEquals(1,new Migration(a).prefs().getInt("@shareAppearance"));
+   a.ux.dismiss();
+   a.prefs.edit().putInt(a.key+"theme",0).apply();
+   vault.theme="obsidian";
+   vault.palette.put("background-primarytrue",0xff202c39);vault.palette.put("text-normaltrue",0xff202c39);
+   vault.palette.put("interactive-accenttrue",0xff91e5c3);vault.palette.put("background-secondarytrue",Color.WHITE);
+   vault.palette.put("background-primaryfalse",0xfffff4dd);vault.palette.put("interactive-accentfalse",0xffefece1);
+   a.palette();
+   ImageExport again=new ImageExport(a);again.source=pic;again.block(0,120,"正文","正文");again.ready();
+   assertTrue(again.light.isSelected());assertFalse(again.night);assertEquals(0xfffff4dd,again.cardColors().paper);
+   assertTrue(ReadingColors.contrast(again.cardColors().accent,again.cardColors().paper)>=4.5f);
+   again.followTheme.performClick();again.render.run();assertTrue(again.night);
+   ReadingColors colors=again.cardColors();assertSame(colors,again.plan.card.colors);
+   assertEquals(0xff202c39,colors.paper);assertEquals(a.readerPaper,colors.paper);assertEquals(0xff91e5c3,colors.accent);
+   assertTrue(ReadingColors.contrast(colors.ink,colors.paper)>=4.5f);
+   assertTrue(ReadingColors.contrast(colors.ink,colors.panel)>=4.5f);
+   assertTrue(colors.web(a).contains("#91e5c3"));
+   for(boolean preview:new boolean[]{false,true}){
+    Bitmap b=again.output(preview);assertEquals(colors.paper,b.getPixel(0,0));b.recycle();
+   }
+   assertEquals(0,a.prefs.getInt("shareAppearance",-1));
+   a.ux.dismiss();vault.theme="moonstone";a.palette();
+   ImageExport changed=new ImageExport(a);changed.source=pic;changed.block(0,120,"正文","正文");changed.ready();
+   assertFalse(changed.night);assertTrue(changed.followTheme.isSelected());assertEquals(a.readerPaper,changed.cardColors().paper);
+  }finally{a.ux.dismiss();s.db.close();}
+ }
  @Test @Config(qualifiers="w390dp-h812dp-mdpi") public void transfer91()throws Exception{
   Main a=Robolectric.buildActivity(Main.class).setup().get();a.key="source91";
   Store src=a.store=new Store(a,Uri.parse("content://demo/tree/source91"),a.key);
@@ -478,7 +565,11 @@ public class AndroidTest {
    assertEquals(3,b.nightNote.id);assertEquals("夜间批注",b.nightSource);assertEquals("01:00",b.nightClock());
   }finally{s.db.close();}
  }
- void setting(Main a,String name){((android.view.View)findText(a.root,name).getParent()).performClick();}
+ void setting(Main a,String name){
+  android.view.View v=findText(a.root,name);
+  while(!v.isClickable()&&v.getParent() instanceof android.view.View)v=(android.view.View)v.getParent();
+  assertTrue(name,v.performClick());
+ }
  void reminder(Main a,String name){
   setting(a,"关注提醒");
   ((android.view.View)findText(a.ux.dialog.findViewById(android.R.id.content),name).getParent()).performClick();
@@ -608,7 +699,7 @@ public class AndroidTest {
     if(days>0)assertEquals(Integer.valueOf(5),found.get("读书"));
    }
    s.setDepth(Store.FOLDERS,4);a.prefsPage();setting(a,"话题设置");settle(a);
-   ((android.view.View)findText(a.root,"榜单文件夹层级").getParent()).performClick();
+   setting(a,"榜单文件夹层级");
    android.view.View panel=a.ux.dialog.findViewById(android.R.id.content);
    ((android.view.View)findText(panel,"固定层级").getParent()).performClick();
    described(panel,"增加层级").performClick();capture(panel,390,540,"/tmp/rank62.png");
@@ -653,7 +744,7 @@ public class AndroidTest {
    s.setRankDepth(-1);assertTrue(s.hotTopics(now,7).isEmpty());
    s.setRankDepth(0);s.db.execSQL("INSERT INTO note_tag VALUES('旅行/山野/徒步',5)");
    assertTrue(s.hotTopics(now,7).stream().anyMatch(t->t.tag.equals("旅行/山野/徒步")));
-   a.prefsPage();setting(a,"话题设置");settle(a);((android.view.View)findText(a.root,"榜单标签层级").getParent()).performClick();
+   a.prefsPage();setting(a,"话题设置");settle(a);setting(a,"榜单标签层级");
    android.view.View panel=a.ux.dialog.findViewById(android.R.id.content);
    ((android.view.View)findText(panel,"固定层级").getParent()).performClick();
    described(panel,"增加层级").performClick();
@@ -2130,6 +2221,87 @@ public class AndroidTest {
    assertFalse(c.file(path).exists());assertTrue(new java.io.File("visual/D2.png").exists());
   }finally{a.disconnect();}
  }
+ @Test public void propertyIndex94()throws Exception{
+  Main a=Robolectric.buildActivity(Main.class).setup().get();
+  RenameFiles files=Robolectric.buildContentProvider(RenameFiles.class).create("props94").get();
+  files.body="\ufeff---\r\naliases: [小猫, 'Mochi Cat']\r\nuid: 240203.223001\r\n状态: 已归档\r\n作者:\r\n  名字: 迟夏\r\n---\r\n随手记正文";
+  Uri tree=Uri.parse("content://props94/tree/demo");
+  Store s=new Store(a,tree,"props94"){
+   String raw(String doc,int limit,ContentValues metadata){return files.body;}
+  };
+  java.util.concurrent.Callable<Void> scan=()->{s.inventory(false,()->{});return null;};
+  try{
+   a.index.submit(scan).get();
+   long id=s.find("moCHI c",false,1).get(0).id;
+   for(String q:new String[]{"小猫","240203.223001","状态","已归档","迟夏","uid","aliases"}){
+    Store.Row r=s.find(q,false,3).get(0);
+    assertEquals(id,r.id);assertTrue(r.propertyHit.contains(q));assertEquals("随手记正文",r.summary);
+   }
+   assertEquals(0,s.find("小猫",false,1,1,null).size());
+   s.db.execSQL("UPDATE item SET liked=1,review=10");
+   files.name="换名";files.stamp++;
+   files.body="---\nalias:\n - 甜甜圈\n - 乳酪\n---\n随手记正文";
+   a.index.submit(scan).get();
+   assertEquals(id,s.find("乳酪",false,1).get(0).id);
+   assertTrue(s.find("甜甜圈",false,1).get(0).liked);
+   assertTrue(s.find("小猫",false,1).isEmpty());
+   files.body="随手记正文";files.stamp++;a.index.submit(scan).get();
+   assertTrue(s.find("乳酪",false,1).isEmpty());
+  }finally{s.db.close();}
+ }
+ @Test public void propertyUpgrade94()throws Exception{
+  Main a=Robolectric.buildActivity(Main.class).setup().get();
+  Uri tree=Uri.parse("content://demo/tree/demo");
+  Store old=new Store(a,tree,"old94");
+  old.db.execSQL("DROP TRIGGER property_drop");old.db.execSQL("DROP TABLE note_property");
+  old.db.execSQL("INSERT INTO item(id,doc,title,path,summary,liked,review) VALUES(1,'old','标题','标题.md','摘要',1,123)");
+  old.db.close();
+  Store s=new Store(a,tree,"old94");
+  try{
+   String source="---\naliases:\n  - 旧别名\n  - SecondName\n作者: '林川'\n...\n正文";
+   Shadows.shadowOf(a.getContentResolver()).registerInputStreamSupplier(s.uri("old"),()->new java.io.ByteArrayInputStream(source.getBytes()));
+   FullText ft=new FullText(s,new android.os.CancellationSignal());
+   assertEquals(0,ft.build(n->{}));assertTrue(s.pendingProperties());
+   s.backfillProperties();assertFalse(s.pendingProperties());assertEquals(0,ft.pending());
+   assertTrue(ft.find("旧别名",false,5,0).isEmpty());
+   Store.Row row=s.find("旧别名",false,5).get(0);
+   assertTrue(row.liked);assertEquals(123,row.reviewTime);assertEquals("摘要",row.summary);
+   assertEquals(1,s.find("secondname",false,5).size());
+   assertEquals(1,s.find("林川",false,5).size());
+   s.db.execSQL("UPDATE item SET hidden=1");assertTrue(s.find("林川",false,5).isEmpty());
+   s.db.execSQL("UPDATE item SET hidden=0,miss=2");assertTrue(s.find("林川",false,5).isEmpty());
+   s.db.execSQL("DELETE FROM item");
+   assertEquals(0,android.database.DatabaseUtils.longForQuery(s.db,"SELECT count(*) FROM note_property",null));
+  }finally{s.db.close();}
+ }
+ @Test public void codeWrap94(){
+  Main a=Robolectric.buildActivity(Main.class).setup().get();
+  ImageExport e=new ImageExport(a);
+  e.lines.add(null);
+  e.codeBlocks.put(0,"short");
+  int h=new ExportPlan(e).height;
+  e.codeBlocks.put(0,String.join("",Collections.nCopies(80,"wide string ")));
+  ExportPlan plan=new ExportPlan(e);
+  assertTrue(plan.height>h+500);
+  assertTrue(plan.lines.size()>10);
+ }
+ @Test public void panelPalette94(){
+  Main a=Robolectric.buildActivity(Main.class).setup().get();
+  ImageExport e=new ImageExport(a);e.title="混合内容";
+  Picture pic=e.source=new Picture();Canvas c=pic.beginRecording(360,100);
+  Paint ink=new Paint();ink.setColor(Color.MAGENTA);c.drawRect(120,20,240,80,ink);pic.endRecording();
+  e.block(0,100,"图文",null);
+  for(boolean dark:new boolean[]{false,true,false}){
+   e.night=dark;a.readerPaper=dark?Color.WHITE:Color.BLACK;
+   ExportPlan p=new ExportPlan(e);
+   for(boolean small:new boolean[]{false,true}){
+    Bitmap b=p.bitmap(small);
+    int y=(p.card.starts.get(0)+100)/(small?2:1);
+    assertEquals(dark?ShareCard.NIGHT:ShareCard.PAPER,b.getPixel(b.getWidth()/5,y));
+    assertEquals(Color.MAGENTA,b.getPixel(b.getWidth()/2,y));b.recycle();
+   }
+  }
+ }
  @Test public void searchBodies()throws Exception{
   Main a=Robolectric.buildActivity(Main.class).setup().get();a.key="full22";
   Store s=a.store=new Store(a,Uri.parse("content://demo/tree/demo"),a.key);a.covers.open();
@@ -3167,7 +3339,7 @@ public class AndroidTest {
    Store.Row note=s.query("doc='t'").get(0);
    assertEquals(0,a.noteSize());a.readingSize=16;
    assertTrue(a.noteZoom()>100);a.prefsPage();
-   ((android.view.View)findText(a.root,"笔记字体与字号").getParent()).performClick();
+   setting(a,"笔记字体与字号");
    FontPage fonts=a.fontPage;assertTrue(fonts.follow.isSelected());
    fonts.choices.get("2").performClick();fonts.size=20;fonts.update();
    assertEquals(a.dp(20),fonts.sample.getTextSize(),1f);

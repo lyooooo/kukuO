@@ -168,12 +168,13 @@ final class Migration {
   return h;
  }
  static final String[] STR={"nick","-styles","qrCaption","topicSources-heat","dotsEpoch-interests","@noteFace","@shareFace"};
- static final String[] BOOL={"-styles-same","-styles-paper","-trails57on","@followDots","@followNumbers","@shareLogo","@shareNight"};
- static final String[] INT={"-styles-lo","-styles-hi","theme","-trails57","-trails57days","topicSources","topicSources-depth-1","topicSources-depth-2","topicSources-rankDepth","topicSources-folderRankDepth","dotsEpoch-interests-min","@noteSize","@shareSize","@shareDate"};
+ static final String[] BOOL={"-styles-same","-styles-paper","-trails57on","@followDots","@followNumbers","@shareLogo"};
+ static final String[] INT={"-styles-lo","-styles-hi","theme","-trails57","-trails57days","topicSources","topicSources-depth-1","topicSources-depth-2","topicSources-rankDepth","topicSources-folderRankDepth","dotsEpoch-interests-min","@noteSize","@shareSize","@shareDate","@shareAppearance"};
  String pref(String k){return k.startsWith("@")?k.substring(1):key+k;}
  JSONObject prefs()throws Exception{
   JSONObject o=new JSONObject();Map<String,?> all=a.prefs.getAll();
   for(String[] group:new String[][]{STR,BOOL,INT})for(String name:group)o.put(name,all.get(pref(name)));
+  o.put("@shareAppearance",a.prefs.getInt("shareAppearance",0));
   for(int y=firstYear(a,LocalDate.now().getYear());y<=LocalDate.now().getYear();y++)
    if(a.prefs.getBoolean(key+"-annual-complete-"+y,false))o.put("year"+y,true);
   return o;
@@ -250,7 +251,7 @@ final class Migration {
    int n=o.getInt(k);
    require(n>=-1&&n<=100000000);
    if(k.equals("theme"))require(n>=0&&n<a.themes.length);
-   if(k.equals("@shareDate"))require(n>=0&&n<=2);
+   if(k.equals("@shareDate")||k.equals("@shareAppearance"))require(n>=0&&n<=2);
    if(k.endsWith("Size"))require(n>=0&&n<=100);
    if(k.startsWith("-styles-"))require(n>=1&&n<=18);
    if(k.startsWith("topicSources"))require(n<=99);
