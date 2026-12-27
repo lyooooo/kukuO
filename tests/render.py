@@ -461,4 +461,68 @@ timeline
   assert p.locator('.attachment').get_attribute('alt')=='road.jpg'
   p.screenshot(path='/tmp/reader96-'+('night' if dark else 'day')+'.png')
  print('PASS: narrow heading, tag wrapping, collapsible custom callout, zero list and image recovery')
+ # All locations share the same zoom target. Keep the gallery, embedded widths
+ # and links authored in Markdown intact when applying and restoring export paint.
+ scattered="""![[road.jpg]]
+
+![[sun.jpg]]
+
+## 途中记录
+
+天色渐暗。
+![[road.jpg|164]]
+太阳下山了。
+
+> [!note] 途中记下
+> ![街景](sun.jpg)
+
+- 回程
+  ![[road.jpg|120]]
+
+[![有链接的图](sun.jpg)](日记.md)
+"""
+ payloads=[base64.b64encode(Path("assets/cover/"+name).read_bytes()).decode() for name in ['road.jpg','sun.jpg']]
+ # A full-page Chromium screenshot resizes the viewport and resets scroll-snap.
+ # Capture the whole fixture at a constant width/height, like WebView.draw().
+ p.set_viewport_size(dict(width=320,height=1400))
+ for dark,palette in [(False,day),(True,night)]:
+  p.evaluate("args=>displayNote(...args)",[enc(scattered),dict(palette,shell=True,font=16,dark=dark,names=opts['names'])])
+  p.evaluate('data=>data.forEach((value,i)=>attachmentReady(i,value))',payloads)
+  p.evaluate('Promise.all([...document.images].map(img=>img.decode()))')
+  assert p.locator('.photo-group').count()==1
+  assert p.locator('.photo-slide').count()==2
+  links=p.locator('.photo-open')
+  assert links.evaluate_all("els=>els.map(el=>el.getAttribute('href'))")==['https://image.invalid/'+str(i) for i in [0,1,0,1,0]]
+  assert p.locator('a a').count()==0 and p.locator('a[href^="https://note.invalid/"] img').count()==1
+  assert p.locator('main>p .photo-open img').evaluate('el=>el.width')==164
+  assert p.locator('li .photo-open img').evaluate('el=>el.width')==120
+  assert p.locator('.callout .photo-open img').count()==1
+  # The zoom icon sits over the image, including a width-constrained embed.
+  assert links.evaluate_all("""els=>els.every(el=>{
+   const a=el.getBoundingClientRect(),b=el.firstChild.getBoundingClientRect();
+   return Math.abs(a.right-b.right)<1 && Math.abs(a.bottom-b.bottom)<1;
+  })""")
+  p.locator('.photo-dots button').nth(1).click()
+  p.wait_for_function("()=>{const t=document.querySelector('.photo-track');return t.scrollLeft===t.clientWidth}")
+  p.get_by_text("2 / 2",exact=True).wait_for(timeout=3500)
+  def zoom_state():
+   return p.evaluate("""()=>[
+    [...document.querySelectorAll('.photo-open')].filter(el=>getComputedStyle(el,'::after').content!=='none').length,
+    ...['.photo-counter','.photo-dots'].map(q=>Number(getComputedStyle(document.querySelector(q)).opacity))
+   ]""")
+  assert zoom_state()==[5,1,1]
+  positions=p.evaluate('exportBlocks()')
+  assert p.evaluate('document.documentElement.scrollHeight<=innerHeight')
+  reading=p.screenshot()
+  for mode,paint in [(0,None),(1,day),(2,night),(0,None)]:
+   p.evaluate('args=>prepareExportRules(...args)',[97,mode,paint])
+   assert zoom_state()==[0,0,0]
+   assert p.evaluate('exportBlocks()')==positions
+   assert p.evaluate("""()=>{const t=document.querySelector('.photo-track');return t.scrollLeft===t.clientWidth &&
+    [...document.images].every(img=>img.naturalWidth>0 && getComputedStyle(img).visibility==='visible')}""")
+  p.evaluate('restoreExportRules(96)')
+  assert zoom_state()==[0,0,0]
+  p.evaluate('restoreExportRules(97)')
+  assert zoom_state()==[5,1,1] and p.screenshot()==reading
+ print('PASS: zoom on scattered images, gallery state, clean original and card captures, exact restoration')
  b.close()

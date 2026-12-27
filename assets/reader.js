@@ -431,9 +431,9 @@ function attachmentReady(i,data){
   if(data){
    if(el.hasAttribute('data-original-alt')){
     el.alt=el.dataset.originalAlt;delete el.dataset.originalAlt;
-    if(link){link.href='https://image.invalid/'+el.dataset.img;link.classList.remove('missing');link.setAttribute('aria-label','放大图片 '+el.alt);}
    }
    el.src='data:image/webp;base64,'+data;
+   if(link){link.href='https://image.invalid/'+el.dataset.img;link.classList.remove('missing');link.setAttribute('aria-label','放大图片 '+el.alt);}
   }else if(!el.hasAttribute('src')&&!el.hasAttribute('data-original-alt')){
    el.dataset.originalAlt=el.alt;el.alt='图片不可用 · '+el.alt;
    if(link){link.removeAttribute('href');link.classList.add('missing');link.setAttribute('aria-label',el.alt);}
@@ -532,6 +532,7 @@ function restoreExportRules(token){
  }
  for(const [box,left] of exportLayer.scroll)box.scrollLeft=left;
  document.documentElement.removeAttribute('data-share');
+ document.documentElement.removeAttribute('data-export');
  exportLayer=null;
 }
 const sharePaints=['paper','ink','panel','muted','accent','line','soft','quote'];
@@ -540,6 +541,8 @@ function prepareExportRules(token,palette=0,colors=null){
  const supplied=palette&&colors&&sharePaints.every(k=>/^#[0-9a-f]{6}$/i.test(colors[k]));
  const reuse=supplied&&exportLayer?.token===token&&exportLayer.supplied;
  if(exportLayer&&!reuse)restoreExportRules(exportLayer.token);
+ // Original mode has no palette override, but also captures the live reader.
+ if(!reuse)root.setAttribute('data-export','');
  // Only change paint. Keep the same paragraph rectangles and folds as
  // exportBlocks(), including when switching back to the original layout.
  if(palette){
@@ -615,11 +618,8 @@ function inlinePhotos(main){
   while(standalone(group.nextElementSibling)){
    const row=group.nextElementSibling;
    for(const img of row.querySelectorAll('img.attachment')){
-    const slide=document.createElement('div'),link=document.createElement('a');
-    slide.className='photo-slide';link.className='photo-open';
-    link.setAttribute('aria-label','放大图片 '+img.alt);
-    link.href='https://image.invalid/'+img.dataset.img;
-    link.append(img);slide.append(link);track.append(slide);
+    const slide=document.createElement('div');
+    slide.className='photo-slide';slide.append(img);track.append(slide);
    }
    row.remove();
   }
@@ -643,8 +643,12 @@ function inlinePhotos(main){
   show(0);
   track.addEventListener('scroll',()=>show(Math.max(0,Math.min(n-1,Math.round(track.scrollLeft/(track.clientWidth||1))))),{passive:true});
  }
+ // Give every unlinked image the same zoom target, even inside prose,
+ // lists and callouts. Preserve author-supplied links and image widths.
  for(const img of main.querySelectorAll('img.attachment')){
   if(img.closest('a'))continue;
-  img.addEventListener('click',()=>{if(img.hasAttribute('src'))location.href='https://image.invalid/'+img.dataset.img});
+  const link=document.createElement('a');
+  link.className='photo-open';
+  img.replaceWith(link);link.append(img);
  }
 }

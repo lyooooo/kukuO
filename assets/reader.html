@@ -60,11 +60,12 @@ a.external-link{color:var(--link-external-color,var(--link-color,var(--accent)))
 #body .photo-track{display:flex;align-items:stretch;overflow-x:auto;scroll-snap-type:x mandatory;overscroll-behavior-x:contain;scrollbar-width:none}
 #body .photo-track::-webkit-scrollbar{display:none}
 #body .photo-slide{flex:0 0 100%;min-width:0;display:flex;align-items:center;justify-content:center;scroll-snap-align:start;scroll-snap-stop:always}
-#body .photo-open{display:block;position:relative;max-width:100%;text-decoration:none;padding:0;background:none}
+#body .photo-open{display:block;position:relative;width:fit-content;max-width:100%;margin:10px auto;text-decoration:none;padding:0;background:none}
+#body .photo-slide>.photo-open{width:auto;margin:0}
 #body .photo-open img{margin:0 auto;max-width:100%;height:auto;border-radius:12px}
-#body .photo-open img:not([width]){width:100%}
-#body .photo-open:has(img:not([width])){width:100%}
-#body .photo-open:not(.missing):after{content:'';position:absolute;right:9px;bottom:9px;width:29px;height:29px;border-radius:50%;background:#0007 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-linecap='round' stroke-width='2'%3E%3Ccircle cx='10' cy='10' r='7'/%3E%3Cpath d='M15 15L21 21M7 10h6M10 7v6'/%3E%3C/svg%3E") center/18px no-repeat;pointer-events:none}
+#body .photo-slide>.photo-open img:not([width]){width:100%}
+#body .photo-slide>.photo-open:has(img:not([width])){width:100%}
+#body .photo-open[href]:after{content:'';position:absolute;right:9px;bottom:9px;width:29px;height:29px;border-radius:50%;background:#0007 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-linecap='round' stroke-width='2'%3E%3Ccircle cx='10' cy='10' r='7'/%3E%3Cpath d='M15 15L21 21M7 10h6M10 7v6'/%3E%3C/svg%3E") center/18px no-repeat;pointer-events:none}
 #body .photo-counter{position:absolute;top:10px;right:10px;background:#1a142da6;color:#fff;font:600 12px/24px sans-serif;border-radius:16px;padding:0 10px;pointer-events:none}
 #body .photo-dots{display:flex;height:25px;align-items:center;justify-content:center}
 #body .photo-dots button{border:none;background:none;min-width:0;padding:9px 4px;box-shadow:none;height:auto}
@@ -95,6 +96,8 @@ html[data-share] body #body pre code{color:var(--sc-ink)!important}
 html[data-share] body #body .callout:not(.note-style){background:rgba(var(--tone-rgb,var(--default-tone)),.12)!important}
 html[data-share] body #body blockquote{border-left-color:var(--sc-accent)!important;color:var(--sc-muted)!important}
 html[data-share] body #body hr{border-top-color:var(--sc-line)!important}
-html[data-share] body #body .photo-counter{background:var(--sc-soft)!important;color:var(--sc-accent)!important}
+/* Keep gallery height, current slide and block offsets identical during capture. */
+html[data-export] #body .photo-open::after{content:none!important}
+html[data-export] #body .photo-counter,html[data-export] #body .photo-dots{opacity:0!important;pointer-events:none}
 </style></head>
 <body><div class="workspace-leaf-content" data-type="markdown" data-mode="preview"><div class="view-content"><div class="markdown-reading-view"><main class="markdown-preview-view markdown-rendered" id="body"></main></div></div></div><script src="markdown-it.min.js"></script><script src="reader.js"></script></body></html>

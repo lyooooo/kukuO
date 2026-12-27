@@ -106,7 +106,10 @@ final class ImageExport {
    if(ticket!=revision||closed||!dialog.isShowing()||page!=a.reader)return;
    try{readRules(new JSONArray(raw));}
    catch(JSONException|RuntimeException error){dialog.dismiss();waitMessage();return;}
-   if(palette==0&&ruleBounds.isEmpty()&&!wasCard){measuring=false;requestRender();return;}
+   // Even with no separators, an original image needs a new frame without zoom controls.
+   if(palette==0&&ruleBounds.isEmpty()&&!wasCard&&Boolean.FALSE.equals(webPanels)){
+    measuring=false;requestRender();return;
+   }
    Runnable aligned=()->{
     if(ticket!=revision||closed||!measuring||!dialog.isShowing()||page!=a.reader)return;
     measuring=false;requestRender();
